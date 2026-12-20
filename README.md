@@ -5,7 +5,7 @@
 The goal is to turn the existing recording engine into a native Android application with a compact interface, reliable background operation, safe storage handling, and a clear path for maintaining the platform integrations as upstream changes.
 
 > [!WARNING]
-> **Work in progress — not ready for everyday use.** The current repository still contains the inherited GoondVR desktop/server implementation. The Android application, native bridge, Android storage integration, and background recording service are not yet complete. There is no stable Android APK release at this stage.
+> **Work in progress — not ready for everyday use.** The current repository still contains the inherited GoondVR desktop/server implementation. The Android application, native Kotlin integration, Android storage exporter, and background recording service are not yet complete. There is no stable Android APK release at this stage.
 
 ## Project direction
 
@@ -14,7 +14,7 @@ KiwaCapture is being developed around two cooperating layers:
 - **Go recording engine:** platform detection, stream metadata, playlist handling, segment downloading, recording lifecycle, retries, and media finalization.
 - **Native Android application:** Kotlin UI, channel management, Android permissions, foreground service, notifications, storage access, and secure settings.
 
-The preferred approach is to preserve and isolate the reusable Go engine behind a small, stable API. The Android app will communicate with that API through a native bridge if the compatibility and lifecycle tests prove reliable. The bridge technology is still being evaluated; no decision to use `gomobile bind` is final until a real Android build and device test succeed.
+The preferred approach is to preserve and isolate the reusable Go engine behind a small, stable API. The Android app will communicate with that API through a native bridge if the compatibility and lifecycle tests prove reliable. A JSON-only Go engine facade now exists in `engine/`, with primitive string/boolean/error methods and no HTML/SSE surface. A CI proof-of-concept has successfully generated an ARM64 AAR with `gomobile bind`; physical-device integration and smoke testing remain outstanding.
 
 ## Planned Android targets
 
@@ -99,17 +99,21 @@ The current Go code includes:
 
 Those inherited components are not equivalent to a finished Android implementation. Some platform and media-delivery behavior may change independently of KiwaCapture, so compatibility must be tested rather than assumed.
 
+## Engine validation
+
+The Go engine's CI suite and ARM64 gomobile AAR proof-of-concept passed on 2026-12-20. [View the successful run and download the AAR artifact](https://github.com/leaenojqdo/KiwaCapture/actions/runs/50588800359). The AAR is an engine library, not an installable APK. It has not yet been exercised on a physical Android device.
+
 ## Development roadmap
 
-- [ ] Audit the inherited source, dependencies, license notices, and upstream changes.
+- [x] Audit the inherited source, dependencies, license notices, and upstream changes.
 - [ ] Reproduce and fix known recording and platform-integration failures.
-- [ ] Separate the recording engine from the web UI, CLI, and desktop browser helper.
-- [ ] Define a small, testable Go-to-Android API.
-- [ ] Build a proof-of-concept Android library and verify it on ARM64.
+- [x] Separate the recording engine from the web UI, CLI, and desktop browser helper at the Android dependency boundary.
+- [x] Define a small, testable JSON-only Go-to-Android API.
+- [x] Build an ARM64 Android library proof-of-concept with gomobile in CI (device integration remains outstanding).
 - [ ] Implement the native Android application and channel management.
 - [ ] Add Android storage access, foreground recording, notifications, and recovery.
-- [ ] Add configurable recording segmentation and completed-file states.
-- [ ] Add automated tests and repeatable release builds.
+- [x] Add configurable recording segmentation, completed-file handoff, and interrupted-file recovery to the Go engine.
+- [x] Add Go, race, Android cross-build, dependency-isolation, and gomobile AAR CI checks; Android APK release remains outstanding.
 - [ ] Evaluate optional KiwaSync integration.
 
 ## Upstream project and attribution

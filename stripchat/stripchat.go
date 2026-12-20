@@ -10,10 +10,17 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/HeapOfChaos/goondvr/entity"
 	"github.com/HeapOfChaos/goondvr/internal"
-	"github.com/HeapOfChaos/goondvr/server"
 	"github.com/HeapOfChaos/goondvr/site"
 )
+
+func stripchatConfig(req *internal.Req) *entity.Config {
+	if req != nil && req.Config != nil {
+		return req.Config
+	}
+	return &entity.Config{}
+}
 
 // Stripchat implements site.Site for the Stripchat platform.
 type Stripchat struct{}
@@ -76,6 +83,7 @@ func mapGender(g string) string {
 
 // FetchStream implements site.Site. Returns StreamInfo when online, nil when offline.
 func (s *Stripchat) FetchStream(ctx context.Context, req *internal.Req, username string) (*site.StreamInfo, error) {
+	cfg := stripchatConfig(req)
 	info, err := fetchStreamViaLegacyAPI(ctx, req, username)
 	if err == nil ||
 		errors.Is(err, internal.ErrChannelOffline) ||
@@ -83,15 +91,15 @@ func (s *Stripchat) FetchStream(ctx context.Context, req *internal.Req, username
 		return info, err
 	}
 
-	if server.Config.BrowserMode == "off" {
+	if cfg.BrowserMode == "off" {
 		return nil, err
 	}
 
-	browserInfo, browserErr := fetchStreamFromBrowserResources(ctx, username)
+	browserInfo, browserErr := fetchStreamFromBrowserResources(ctx, username, req)
 	if browserErr == nil || errors.Is(browserErr, internal.ErrChannelOffline) {
 		return browserInfo, browserErr
 	}
-	if server.Config.Debug {
+	if cfg.Debug {
 		fmt.Printf("[DEBUG] stripchat browser fallback failed for %s: %v\n", username, browserErr)
 	}
 	return nil, err
@@ -119,13 +127,13 @@ func fetchStreamViaLegacyAPI(ctx context.Context, req *internal.Req, username st
 		return nil, fmt.Errorf("stripchat: fetch cam: %w", err)
 	}
 	if body == "" {
-		internal.DumpParseFailure("stripchat cam response", body)
+		internal.DumpParseFailure("stripchat cam response", body, stripchatConfig(req))
 		return nil, fmt.Errorf("stripchat: empty cam response")
 	}
 
 	var resp camResponse
 	if err := json.Unmarshal([]byte(body), &resp); err != nil {
-		internal.DumpParseFailure("stripchat cam response", body)
+		internal.DumpParseFailure("stripchat cam response", body, stripchatConfig(req))
 		return nil, fmt.Errorf("stripchat: parse cam response: %w", err)
 	}
 	return streamInfoFromCamResponse(resp)
@@ -177,7 +185,8 @@ func streamInfoFromCamResponse(resp camResponse) (*site.StreamInfo, error) {
 	return info, nil
 }
 
-func fetchStreamFromBrowserResources(ctx context.Context, username string) (*site.StreamInfo, error) {
+func fetchStreamFromBrowserResources(ctx context.Context, username string, req *internal.Req) (*site.StreamInfo, error) {
+	cfg := stripchatConfig(req)
 	pageURL := fmt.Sprintf("https://stripchat.com/%s", username)
 	resourceURLs, err := internal.BrowserResourceURLs(ctx, pageURL)
 	if err != nil {
@@ -191,7 +200,7 @@ func fetchStreamFromBrowserResources(ctx context.Context, username string) (*sit
 	populateBrowserMetadataFromResources(info, resourceURLs)
 	if body, err := internal.BrowserFetch(ctx, pageURL); err == nil {
 		populateBrowserMetadata(info, body)
-	} else if server.Config.Debug {
+	} else if cfg.Debug {
 		fmt.Printf("[DEBUG] stripchat browser metadata fetch failed for %s: %v\n", username, err)
 	}
 
@@ -202,15 +211,15 @@ func fetchStreamFromBrowserResources(ctx context.Context, username string) (*sit
 
 	info.HLSURL = playlistURL
 
-	if playlistBody, err := internal.NewMediaReqWithReferer("https://stripchat.com/").Get(ctx, playlistURL); err == nil {
-		if learnBrowserDecryptMask(playlistBody, resourceURLs) {
+	if playlistBody, err := internal.NewMediaReqWithReferer("https://stripchat.com/", cfg).Get(ctx, playlistURL); err == nil {
+		if learnBrowserDecryptMask(playlistBody, resourceURLs, cfg) {
 			info.MouflonPDKey = "derived"
 		}
-	} else if server.Config.Debug {
+	} else if cfg.Debug {
 		fmt.Printf("[DEBUG] stripchat browser playlist prefetch failed for %s: %v\n", username, err)
 	}
 
-	if server.Config.Debug {
+	if cfg.Debug {
 		fmt.Printf("[DEBUG] stripchat browser playlist for %s: %s\n", username, playlistURL)
 	}
 	return info, nil
@@ -274,7 +283,7 @@ func scoreBrowserPlaylistURL(rawURL string) int {
 	return score
 }
 
-func learnBrowserDecryptMask(playlistBody string, resourceURLs []string) bool {
+func learnBrowserDecryptMask(playlistBody string, resourceURLs []string, config ...*entity.Config) bool {
 	for _, line := range strings.Split(playlistBody, "\n") {
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "#EXT-X-MOUFLON:URI:") {
@@ -285,7 +294,7 @@ func learnBrowserDecryptMask(playlistBody string, resourceURLs []string) bool {
 		if resolvedURI == "" {
 			continue
 		}
-		return LearnDecryptMaskFromPair(encryptedURI, resolvedURI)
+		return LearnDecryptMaskFromPair(encryptedURI, resolvedURI, config...)
 	}
 	return false
 }

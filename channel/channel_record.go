@@ -29,7 +29,7 @@ func resolveSite(siteName string) site.Site {
 func (ch *Channel) Monitor(runID uint64) {
 	defer ch.finishMonitor()
 
-	ctx, cancel := ch.WithCancel(context.Background())
+	ctx, cancel := ch.WithCancel(ch.parentCtx)
 	defer cancel()
 	if ctx.Err() != nil {
 		return
@@ -40,13 +40,22 @@ func (ch *Channel) Monitor(runID uint64) {
 	ch.Info("starting to record `%s`", ch.Config.Username)
 
 	// Seed total disk usage in the background so the UI shows it immediately.
-	go ch.ScanTotalDiskUsage()
+	ch.backgroundWG.Add(1)
+	go func() {
+		defer ch.backgroundWG.Done()
+		ch.ScanTotalDiskUsage()
+	}()
 
 	// Seed StreamedAt from the site API if we haven't seen this channel stream yet.
-	if ch.StreamedAt == 0 {
+	ch.stateMu.RLock()
+	streamedAt := ch.StreamedAt
+	ch.stateMu.RUnlock()
+	if streamedAt == 0 {
 		if ts, err := s.FetchLastBroadcast(ctx, req, ch.Config.Username); err == nil && ts > 0 {
+			ch.stateMu.Lock()
 			ch.StreamedAt = ts
 			ch.Config.StreamedAt = ts
+			ch.stateMu.Unlock()
 			_ = ch.host.SaveConfig()
 			ch.Update()
 		}
@@ -166,6 +175,7 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 	changed := false
 	thumbChanged := false
 	if streamInfo != nil {
+		ch.stateMu.Lock()
 		if streamInfo.RoomTitle != "" && streamInfo.RoomTitle != ch.RoomTitle {
 			ch.RoomTitle = streamInfo.RoomTitle
 			ch.Config.RoomTitle = streamInfo.RoomTitle
@@ -182,6 +192,7 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 			changed = true
 			thumbChanged = true
 		}
+		ch.stateMu.Unlock()
 		if changed {
 			_ = ch.host.SaveConfig()
 			if thumbChanged {
@@ -199,17 +210,20 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 		return fmt.Errorf("get stream: %w", internal.ErrChannelOffline)
 	}
 
+	ch.stateMu.Lock()
 	ch.StreamedAt = time.Now().Unix()
 	ch.Config.StreamedAt = ch.StreamedAt
+	ch.NumViewers = streamInfo.NumViewers
+	thumbChanged = ch.LiveThumbURL != streamInfo.LiveThumbURL
+	ch.LiveThumbURL = streamInfo.LiveThumbURL
+	ch.stateMu.Unlock()
 	_ = ch.host.SaveConfig()
 	ch.Sequence = 0
-	ch.NumViewers = streamInfo.NumViewers
-	if ch.LiveThumbURL != streamInfo.LiveThumbURL {
-		ch.LiveThumbURL = streamInfo.LiveThumbURL
+	if thumbChanged {
 		ch.UpdateThumb()
 	}
 
-	playlist, err := chaturbate.FetchPlaylist(ctx, streamInfo.HLSURL, ch.Config.Resolution, ch.Config.Framerate, streamInfo.CDNReferer, streamInfo.MouflonPDKey)
+	playlist, err := chaturbate.FetchPlaylist(ctx, streamInfo.HLSURL, ch.Config.Resolution, ch.Config.Framerate, streamInfo.CDNReferer, streamInfo.MouflonPDKey, ch.GlobalConfig)
 	if err != nil {
 		return fmt.Errorf("get playlist: %w", err)
 	}

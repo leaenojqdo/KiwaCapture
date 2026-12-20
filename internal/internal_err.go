@@ -10,6 +10,7 @@ var (
 	ErrChannelOffline        = errors.New("channel offline")
 	ErrPrivateStream         = errors.New("channel is in a private show")
 	ErrHTTPForbidden         = errors.New("HTTP 403 access denied; stream privacy is unknown")
+	ErrBrowserUnavailable    = errors.New("desktop browser integration is unavailable on Android")
 	ErrHiddenStream          = errors.New("channel is hidden")
 	ErrRoomPasswordRequired  = errors.New("room requires a password")
 	ErrPaused            = errors.New("channel paused")

@@ -45,17 +45,21 @@ type Channel struct {
 	LiveThumbURL        string
 	CFBlockCount        int
 
-	logsMu sync.RWMutex
+	logsMu  sync.RWMutex
+	stateMu sync.RWMutex
 	Logs   []string
 
 	fileMu                  sync.RWMutex
 	finalizeMu              sync.Mutex
 	finalizeWG              sync.WaitGroup
+	backgroundWG            sync.WaitGroup
 	finalizeCount           int
 	monitorMu               sync.Mutex
 	monitorRunning          bool
+	stopped                 bool
 	monitorRestartRequested bool
 	monitorRunID            uint64
+	resumeGeneration         uint64
 	monitorDone             chan struct{}
 	doneOnce                sync.Once
 
@@ -64,12 +68,17 @@ type Channel struct {
 	Config         *entity.ChannelConfig
 	GlobalConfig   *entity.Config
 	host           Host
+	parentCtx      context.Context
 }
 
 // New creates a new channel instance with the given manager and configuration.
-func New(conf *entity.ChannelConfig, globalConfig *entity.Config, host Host) *Channel {
+func New(conf *entity.ChannelConfig, globalConfig *entity.Config, host Host, parent ...context.Context) *Channel {
 	if globalConfig == nil {
 		globalConfig = &entity.Config{}
+	}
+	parentCtx := context.Background()
+	if len(parent) > 0 && parent[0] != nil {
+		parentCtx = parent[0]
 	}
 	ch := &Channel{
 		LogCh:            make(chan string),
@@ -79,6 +88,7 @@ func New(conf *entity.ChannelConfig, globalConfig *entity.Config, host Host) *Ch
 		Config:           conf,
 		GlobalConfig:     globalConfig,
 		host:             host,
+		parentCtx:        parentCtx,
 		CancelFunc:       func() {},
 		RoomTitle:        conf.RoomTitle,
 		Gender:           conf.Gender,
@@ -175,14 +185,30 @@ func (ch *Channel) ExportInfo() *entity.ChannelInfo {
 	filesize := ch.Filesize
 	totalDiskUsageBytes := ch.TotalDiskUsageBytes
 	ch.fileMu.RUnlock()
+	ch.stateMu.RLock()
+	isOnline := ch.IsOnline
+	streamedAtValue := ch.StreamedAt
+	roomTitle := ch.RoomTitle
+	gender := ch.Gender
+	numViewers := ch.NumViewers
+	edgeRegion := ch.EdgeRegion
+	summaryCardImage := ch.SummaryCardImage
+	liveThumbURL := ch.LiveThumbURL
+	ch.stateMu.RUnlock()
 	var streamedAt string
-	if ch.StreamedAt != 0 {
-		streamedAt = time.Unix(ch.StreamedAt, 0).Format("2006-01-02 15:04 AM")
+	if streamedAtValue != 0 {
+		streamedAt = time.Unix(streamedAtValue, 0).Format("2006-01-02 15:04 AM")
 	}
+	ch.monitorMu.Lock()
+	isPaused := ch.Config.IsPaused
+	ch.monitorMu.Unlock()
 	ch.logsMu.RLock()
 	logs := make([]string, len(ch.Logs))
 	copy(logs, ch.Logs)
 	ch.logsMu.RUnlock()
+	ch.finalizeMu.Lock()
+	finalizing := ch.finalizeCount > 0
+	ch.finalizeMu.Unlock()
 
 	siteDomain := ch.GlobalConfig.Domain // default to Chaturbate domain
 	if ch.Config.Site == "stripchat" {
@@ -196,8 +222,9 @@ func (ch *Channel) ExportInfo() *entity.ChannelInfo {
 
 	return &entity.ChannelInfo{
 		ChannelID:        entity.ChannelID(ch.Config.Site, ch.Config.Username),
-		IsOnline:         ch.IsOnline,
-		IsPaused:         ch.Config.IsPaused,
+		IsOnline:         isOnline,
+		IsPaused:         isPaused,
+		Finalizing:       finalizing,
 		Username:         ch.Config.Username,
 		MaxDuration:      internal.FormatDuration(float64(ch.Config.MaxDuration * 60)), // MaxDuration from config is in minutes
 		MaxFilesize:      internal.FormatFilesize(ch.Config.MaxFilesize * 1024 * 1024), // MaxFilesize from config is in MB
@@ -209,12 +236,12 @@ func (ch *Channel) ExportInfo() *entity.ChannelInfo {
 		Filename:         filename,
 		Logs:             logs,
 		GlobalConfig:     ch.GlobalConfig,
-		RoomTitle:        ch.RoomTitle,
-		Gender:           ch.Gender,
-		NumViewers:       ch.NumViewers,
-		EdgeRegion:       ch.EdgeRegion,
-		SummaryCardImage: ch.SummaryCardImage,
-		LiveThumbURL:     ch.LiveThumbURL,
+		RoomTitle:        roomTitle,
+		Gender:           gender,
+		NumViewers:       numViewers,
+		EdgeRegion:       edgeRegion,
+		SummaryCardImage: summaryCardImage,
+		LiveThumbURL:     liveThumbURL,
 		Site:             site,
 		SiteDomain:       siteDomain,
 	}
@@ -226,6 +253,7 @@ func (ch *Channel) Pause() {
 	// `context.Canceled` → `ch.Monitor()` → `onRetry` → `ch.UpdateOnlineStatus(false)`.
 	ch.monitorMu.Lock()
 	ch.monitorRestartRequested = false
+	ch.resumeGeneration++
 	ch.Config.IsPaused = true
 	cancel := ch.CancelFunc
 	ch.monitorMu.Unlock()
@@ -235,16 +263,43 @@ func (ch *Channel) Pause() {
 	ch.Info("channel paused")
 }
 
+// PauseAndWait pauses the monitor and waits until the active segment has been
+// finalized and moved into the completed staging directory.
+func (ch *Channel) PauseAndWait() {
+	ch.Pause()
+	ch.waitForMonitorStop()
+	ch.backgroundWG.Wait()
+	ch.waitForFinalizations()
+}
+
+// IsPaused returns the pause state under the monitor lifecycle lock.
+func (ch *Channel) IsPaused() bool {
+	ch.monitorMu.Lock()
+	defer ch.monitorMu.Unlock()
+	return ch.Config.IsPaused
+}
+
+// SetPausedForPersistence restores the pre-shutdown pause state after Stop has
+// permanently stopped this in-memory channel instance.
+func (ch *Channel) SetPausedForPersistence(paused bool) {
+	ch.monitorMu.Lock()
+	ch.Config.IsPaused = paused
+	ch.monitorMu.Unlock()
+}
+
 // Stop stops the channel and cancels the context.
 func (ch *Channel) Stop() {
 	// Stop the monitoring loop
 	ch.monitorMu.Lock()
 	ch.monitorRestartRequested = false
+	ch.resumeGeneration++
+	ch.stopped = true
 	ch.Config.IsPaused = true
 	cancel := ch.CancelFunc
 	ch.monitorMu.Unlock()
 	cancel()
 	ch.waitForMonitorStop()
+	ch.backgroundWG.Wait()
 	ch.waitForFinalizations()
 
 	ch.Info("channel stopped")
@@ -256,9 +311,24 @@ func (ch *Channel) Stop() {
 // `startSeq` is used to prevent all channels from starting at the same time, preventing TooManyRequests errors.
 // It's only be used when program starting and trying to resume all channels at once.
 func (ch *Channel) Resume(startSeq int) {
+	ch.monitorMu.Lock()
+	if ch.stopped {
+		ch.monitorMu.Unlock()
+		return
+	}
+	ch.resumeGeneration++
+	generation := ch.resumeGeneration
+	ch.monitorMu.Unlock()
+
 	go func() {
-		<-time.After(time.Duration(startSeq) * time.Second)
-		runID, ok := ch.requestMonitorStart()
+		timer := time.NewTimer(time.Duration(startSeq) * time.Second)
+		defer timer.Stop()
+		select {
+		case <-ch.parentCtx.Done():
+			return
+		case <-timer.C:
+		}
+		runID, ok := ch.requestMonitorStart(generation)
 		if !ok {
 			return
 		}
@@ -270,10 +340,12 @@ func (ch *Channel) Resume(startSeq int) {
 
 // UpdateOnlineStatus updates the online status of the channel.
 func (ch *Channel) UpdateOnlineStatus(isOnline bool) {
+	ch.stateMu.Lock()
 	ch.IsOnline = isOnline
 	if !isOnline {
 		ch.NumViewers = 0
 	}
+	ch.stateMu.Unlock()
 	ch.UpdateThumb()
 	ch.Update()
 }
@@ -289,10 +361,13 @@ func (ch *Channel) UpdateThumb() {
 
 // requestMonitorStart starts a monitor immediately when possible, or records
 // a pending restart if a previous monitor is still shutting down.
-func (ch *Channel) requestMonitorStart() (uint64, bool) {
+func (ch *Channel) requestMonitorStart(generation ...uint64) (uint64, bool) {
 	ch.monitorMu.Lock()
 	defer ch.monitorMu.Unlock()
 
+	if ch.stopped || (len(generation) > 0 && generation[0] != ch.resumeGeneration) {
+		return 0, false
+	}
 	if ch.monitorRunning {
 		if ch.Config.IsPaused {
 			ch.monitorRestartRequested = true
