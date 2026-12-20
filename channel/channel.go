@@ -18,9 +18,8 @@ type Host interface {
 	SaveConfig() error
 	ReportCFBlock(username string)
 	ResetCFBlock(username string)
-	NotifyCFChannel(username string, count int)
-	ResetCFNotification(username string)
-	NotifyStreamOnline(username, title, message string)
+	Notify(key, title, message string)
+	ResetNotificationCooldown(key string)
 }
 
 // Channel represents a channel instance.

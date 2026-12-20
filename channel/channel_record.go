@@ -79,7 +79,7 @@ func (ch *Channel) Monitor(runID uint64) {
 			if !errors.Is(err, internal.ErrCloudflareBlocked) && ch.CFBlockCount > 0 {
 				ch.CFBlockCount = 0
 				ch.host.ResetCFBlock(ch.Config.Username)
-				ch.host.ResetCFNotification(ch.Config.Username)
+				ch.host.ResetNotificationCooldown(fmt.Sprintf("cf_channel:%s", ch.Config.Username))
 			}
 
 			if errors.Is(err, internal.ErrChannelOffline) {
@@ -95,7 +95,7 @@ func (ch *Channel) Monitor(runID uint64) {
 					cfThresh = 5
 				}
 				if ch.CFBlockCount >= cfThresh {
-					ch.host.NotifyCFChannel(ch.Config.Username, ch.CFBlockCount)
+					ch.host.Notify(fmt.Sprintf("cf_channel:%s", ch.Config.Username), "⚠️ Cloudflare Block", fmt.Sprintf("`%s` has been blocked by Cloudflare %d times consecutively", ch.Config.Username, ch.CFBlockCount))
 				}
 				ch.host.ReportCFBlock(ch.Config.Username)
 				ch.Info("channel was blocked by Cloudflare; try with `-cookies` and `-user-agent`? try again in %d min(s)", ch.GlobalConfig.Interval)
@@ -230,7 +230,8 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 
 	// Reset CF state on successful stream start.
 	ch.CFBlockCount = 0
-	ch.host.ResetCFNotification(ch.Config.Username)
+	ch.host.ResetNotificationCooldown(fmt.Sprintf("cf_channel:%s", ch.Config.Username))
+	ch.host.ResetNotificationCooldown(fmt.Sprintf("stream_online:%s", ch.Config.Username))
 	ch.host.ResetCFBlock(ch.Config.Username)
 	// Notify stream online if enabled.
 	if ch.GlobalConfig.NotifyStreamOnline {
@@ -239,7 +240,7 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 		if body == "" {
 			body = ch.Config.Username
 		}
-		ch.host.NotifyStreamOnline(ch.Config.Username, title, body)
+		ch.host.Notify(fmt.Sprintf("stream_online:%s", ch.Config.Username), title, body)
 	}
 
 	streamType := "HLS"
