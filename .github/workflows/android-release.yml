@@ -13,7 +13,7 @@ on:
       version_code:
         description: 'Version code (integer)'
         required: false
-        default: '1'
+        default: ''
 
 permissions:
   contents: write
@@ -122,6 +122,17 @@ jobs:
           APK_NAME="KiwaCapture-v${KIWA_VERSION_NAME}-arm64.apk"
           cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/$APK_NAME"
           cd "$RUNNER_TEMP" && sha256sum "$APK_NAME" > "${APK_NAME}.sha256"
+
+      - name: Upload manually built APK artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: KiwaCapture-v${{ steps.version.outputs.name }}-arm64
+          path: |
+            ${{ runner.temp }}/KiwaCapture-v${{ steps.version.outputs.name }}-arm64.apk
+            ${{ runner.temp }}/KiwaCapture-v${{ steps.version.outputs.name }}-arm64.apk.sha256
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
