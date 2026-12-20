@@ -258,6 +258,20 @@ class KiwaCaptureViewModel(application: Application) : AndroidViewModel(applicat
         _snackbarMessage.value = "Credenciales cifradas eliminadas."
     }
 
+    fun exportLogs(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                app.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                    it.write(coordinator.exportLogsText())
+                } ?: error("No se pudo abrir el destino para guardar los registros.")
+            }.onSuccess {
+                _snackbarMessage.value = "Registros de diagnóstico exportados."
+            }.onFailure { error ->
+                _snackbarMessage.value = "No se pudieron exportar los registros: ${error.message}"
+            }
+        }
+    }
+
     fun clearLogs() {
         coordinator.clearLogs()
     }
