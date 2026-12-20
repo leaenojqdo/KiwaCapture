@@ -5,3 +5,11 @@ bin
 chaturbate-dvr
 .codex
 .claude
+
+# Gradle / Android build caches and local IDE files
+.gradle/
+**/build/
+.kotlin/
+local.properties
+.idea/
+*.iml

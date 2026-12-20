@@ -1,9 +1,6 @@
-name: Android Release (GitHub)
+name: Android Build (Unsigned ARM64 APK)
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       version_name:
@@ -16,11 +13,11 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-and-release:
-    name: Build Go AAR, test, sign ARM64 APK, and publish GitHub Release
+  build-unsigned-apk:
+    name: Build Go AAR, run tests, and upload unsigned ARM64 Release APK
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -30,12 +27,14 @@ jobs:
         id: version
         shell: bash
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            VER="${GITHUB_REF_NAME#v}"
-          else
-            VER="${{ github.event.inputs.version_name || '0.1.0' }}"
-          fi
+          VER="${{ github.event.inputs.version_name || '0.1.0' }}"
           CODE="${{ github.event.inputs.version_code || github.run_number }}"
+          if [[ -z "$VER" ]]; then
+            VER="0.1.0"
+          fi
+          if [[ ! "$CODE" =~ ^[0-9]+$ || "$CODE" -le 0 ]]; then
+            CODE="${{ github.run_number }}"
+          fi
           echo "name=$VER" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
 
@@ -95,61 +94,36 @@ jobs:
       - name: Run Android Robolectric unit tests
         run: gradle :app:testDebugUnitTest
 
-      - name: Verify stable Release signing secrets
-        env:
-          KIWA_KEYSTORE_BASE64: ${{ secrets.KIWA_KEYSTORE_BASE64 }}
-          KIWA_KEYSTORE_PASSWORD: ${{ secrets.KIWA_KEYSTORE_PASSWORD }}
-          KIWA_KEY_ALIAS: ${{ secrets.KIWA_KEY_ALIAS }}
-          KIWA_KEY_PASSWORD: ${{ secrets.KIWA_KEY_PASSWORD }}
-        shell: bash
-        run: |
-          if [[ -z "$KIWA_KEYSTORE_BASE64" || -z "$KIWA_KEYSTORE_PASSWORD" || -z "$KIWA_KEY_ALIAS" || -z "$KIWA_KEY_PASSWORD" ]]; then
-            echo "ERROR: Missing Release signing secrets (KIWA_KEYSTORE_BASE64, KIWA_KEYSTORE_PASSWORD, KIWA_KEY_ALIAS, KIWA_KEY_PASSWORD)."
-            exit 1
-          fi
-          printf '%s' "$KIWA_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/kiwa-release.keystore"
-
-      - name: Build signed Release ARM64 APK
+      - name: Build unsigned Release ARM64 APK
         env:
           KIWA_VERSION_NAME: ${{ steps.version.outputs.name }}
           KIWA_VERSION_CODE: ${{ steps.version.outputs.code }}
-          KIWA_KEYSTORE_PATH: ${{ runner.temp }}/kiwa-release.keystore
-          KIWA_KEYSTORE_PASSWORD: ${{ secrets.KIWA_KEYSTORE_PASSWORD }}
-          KIWA_KEY_ALIAS: ${{ secrets.KIWA_KEY_ALIAS }}
-          KIWA_KEY_PASSWORD: ${{ secrets.KIWA_KEY_PASSWORD }}
+        shell: bash
         run: |
+          # No signing secrets or debug keystore are passed to assembleRelease.
+          # app/build.gradle.kts omits signingConfig when KIWA_KEYSTORE_* env vars are absent.
           gradle :app:assembleRelease
-          APK_NAME="KiwaCapture-v${KIWA_VERSION_NAME}-arm64.apk"
-          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/$APK_NAME"
+          UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [[ ! -f "$UNSIGNED_APK" ]]; then
+            echo "ERROR: Expected unsigned APK not found at $UNSIGNED_APK"
+            ls -la app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+          APK_NAME="KiwaCapture-v${KIWA_VERSION_NAME}-arm64-unsigned.apk"
+          cp "$UNSIGNED_APK" "$RUNNER_TEMP/$APK_NAME"
           cd "$RUNNER_TEMP" && sha256sum "$APK_NAME" > "${APK_NAME}.sha256"
+          cat "${APK_NAME}.sha256"
 
-      - name: Upload manually built APK artifact
-        if: github.event_name == 'workflow_dispatch'
+      - name: Upload unsigned ARM64 APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KiwaCapture-v${{ steps.version.outputs.name }}-arm64
+          name: KiwaCapture-v${{ steps.version.outputs.name }}-arm64-unsigned
           path: |
-            ${{ runner.temp }}/KiwaCapture-v${{ steps.version.outputs.name }}-arm64.apk
-            ${{ runner.temp }}/KiwaCapture-v${{ steps.version.outputs.name }}-arm64.apk.sha256
+            ${{ runner.temp }}/KiwaCapture-v${{ steps.version.outputs.name }}-arm64-unsigned.apk
+            ${{ runner.temp }}/KiwaCapture-v${{ steps.version.outputs.name }}-arm64-unsigned.apk.sha256
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          name: KiwaCapture v${{ steps.version.outputs.name }}
-          body: |
-            ## KiwaCapture v${{ steps.version.outputs.name }}
-            - Arquitectura: ARM64 (`arm64-v8a`)
-            - Compatibilidad: Android 11 (API 30) o superior
-            - Motor: Go `gomobile` (`KiwaCaptureEngine.aar`) integrado
-            - Distribución directa exclusiva por GitHub Releases (sin Google Play)
-
-            ### Instalación
-            1. Descarga `KiwaCapture-v${{ steps.version.outputs.name }}-arm64.apk`.
-            2. Verifica opcionalmente el hash en el archivo `.sha256`.
-            3. Instala el APK en tu dispositivo Android 11+ ARM64.
-          files: |
-            ${{ runner.temp }}/KiwaCapture-v${{ steps.version.outputs.name }}-arm64.apk
-            ${{ runner.temp }}/KiwaCapture-v${{ steps.version.outputs.name }}-arm64.apk.sha256
+      # NOTE: Stable signed Release publishing (GitHub Releases on tag v*) will be
+      # re-enabled in a later phase once the permanent keystore secrets are configured:
+      #   KIWA_KEYSTORE_BASE64, KIWA_KEYSTORE_PASSWORD, KIWA_KEY_ALIAS, KIWA_KEY_PASSWORD
