@@ -65,9 +65,13 @@ import io.github.leaenojqdo.kiwacapture.ui.theme.LocalAeroPalette
 fun ActivityScreen(
     uiState: KiwaUiState,
     onClearLogs: () -> Unit,
+    onExportLogs: (Uri) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalAeroPalette.current
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri -> if (uri != null) onExportLogs(uri) }
     var filter by remember { mutableStateOf<LogSeverity?>(null) }
 
     val logs = remember(uiState.coordinator.activeLogs, filter) {
@@ -93,19 +97,25 @@ fun ActivityScreen(
                     style = MaterialTheme.typography.headlineSmall,
                     color = palette.textPrimary
                 )
-                IconButton(
-                    onClick = onClearLogs,
-                    modifier = Modifier.testTag("clear_logs_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.DeleteSweep,
-                        contentDescription = stringResource(R.string.action_clear),
-                        tint = palette.textPrimary
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = { exportLauncher.launch("KiwaCapture-diagnostico.txt") },
+                        modifier = Modifier.testTag("export_logs_button")
+                    ) { Text("Exportar") }
+                    IconButton(
+                        onClick = onClearLogs,
+                        modifier = Modifier.testTag("clear_logs_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteSweep,
+                            contentDescription = stringResource(R.string.action_clear),
+                            tint = palette.textPrimary
+                        )
+                    }
                 }
             }
             Text(
-                text = "Cookies, claves y tokens se redactan automáticamente antes de mostrarse.",
+                text = "Registros persistentes (últimos 300 eventos). Cookies, claves y tokens se redactan automáticamente. Exporta el archivo para compartirlo al diagnosticar errores.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.textSecondary
             )
