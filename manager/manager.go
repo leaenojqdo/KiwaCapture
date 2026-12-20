@@ -36,6 +36,8 @@ type Manager struct {
 	shutdownOnce sync.Once
 }
 
+var _ channel.Host = (*Manager)(nil)
+
 type filenamePatternData struct {
 	Username string
 	Site     string
