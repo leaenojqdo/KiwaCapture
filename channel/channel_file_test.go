@@ -55,3 +55,24 @@ func TestReplaceFilePreservingOriginalRestoresOriginalOnInstallFailure(t *testin
 	if got := readTestFile(t, target); got != "original recording" { t.Fatalf("original not restored: %q", got) }
 	if _, err := os.Stat(source); !errors.Is(err, os.ErrNotExist) { t.Fatalf("temporary output still exists: %v", err) }
 }
+
+func TestInstallFinalizedOutputDoesNotOverwriteDifferentExistingFile(t *testing.T) {
+	dir := t.TempDir()
+	input := filepath.Join(dir, "recording.ts")
+	temp := filepath.Join(dir, "recording.finalizing.mp4")
+	target := filepath.Join(dir, "recording.mp4")
+	writeTestFile(t, input, "original source")
+	writeTestFile(t, temp, "new processed output")
+	writeTestFile(t, target, "previous completed recording")
+
+	err := installFinalizedOutput(temp, input, target)
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("expected existing-destination error, got %v", err)
+	}
+	if got := readTestFile(t, target); got != "previous completed recording" {
+		t.Fatalf("existing completed file was changed: %q", got)
+	}
+	if got := readTestFile(t, input); got != "original source" {
+		t.Fatalf("source recording was changed: %q", got)
+	}
+}

@@ -427,15 +427,32 @@ func (ch *Channel) runFFmpegFinalizer(filename string) (string, error) {
 		}
 		return "", fmt.Errorf("%s", msg)
 	}
-	if err := validateFinalizedOutput(tempOutput); err != nil {
-		_ = os.Remove(tempOutput)
-		return "", err
-	}
-	if err := replaceFilePreservingOriginal(tempOutput, finalPath); err != nil {
+	if err := installFinalizedOutput(tempOutput, filename, finalPath); err != nil {
 		_ = os.Remove(tempOutput)
 		return "", fmt.Errorf("install finalized output: %w", err)
 	}
 	return finalPath, nil
+}
+
+// installFinalizedOutput validates FFmpeg output and refuses to overwrite an
+// unrelated existing completed file. When FFmpeg writes back to the input path,
+// the old recording is preserved until the replacement has been installed.
+func installFinalizedOutput(tempOutput, inputPath, finalPath string) error {
+	if err := validateFinalizedOutput(tempOutput); err != nil {
+		return err
+	}
+	if filepath.Clean(inputPath) == filepath.Clean(finalPath) {
+		return replaceFilePreservingOriginal(tempOutput, finalPath)
+	}
+	if _, err := os.Lstat(finalPath); err == nil {
+		return fmt.Errorf("finalized destination already exists: %s", finalPath)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect finalized destination: %w", err)
+	}
+	if err := os.Rename(tempOutput, finalPath); err != nil {
+		return fmt.Errorf("rename finalized output: %w", err)
+	}
+	return nil
 }
 
 // validateFinalizedOutput rejects missing, empty, or non-regular FFmpeg output.
