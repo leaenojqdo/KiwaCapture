@@ -2,6 +2,7 @@ package manager
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -26,10 +27,16 @@ type Manager struct {
 	Channels sync.Map
 	SSE      *sse.Server
 
-	startTime  time.Time
-	cfBlocksMu sync.Mutex
-	cfBlocks   map[string]time.Time // username -> last CF block time
+	startTime    time.Time
+	cfBlocksMu   sync.Mutex
+	cfBlocks     map[string]time.Time // username -> last CF block time
+	ctx          context.Context
+	cancel       context.CancelFunc
+	backgroundWG sync.WaitGroup
+	shutdownOnce sync.Once
 }
+
+var _ channel.Host = (*Manager)(nil)
 
 type filenamePatternData struct {
 	Username string
@@ -52,21 +59,36 @@ func New() (*Manager, error) {
 	updateStream := server.CreateStream("updates")
 	updateStream.AutoReplay = false
 
-	m := &Manager{SSE: server}
+	ctx, cancel := context.WithCancel(context.Background())
+	m := &Manager{
+		SSE:    server,
+		ctx:    ctx,
+		cancel: cancel,
+	}
 	m.startTime = time.Now()
 	m.cfBlocks = make(map[string]time.Time)
-	go m.diskMonitor()
 
-	// Send a heartbeat event every 30s so browsers can detect a stale connection
-	// and the SSE extension will reconnect automatically.
+	m.backgroundWG.Add(2)
 	go func() {
+		defer m.backgroundWG.Done()
+		m.diskMonitor(ctx)
+	}()
+
+	// Send a heartbeat event every 30s so browsers can detect a stale connection.
+	go func() {
+		defer m.backgroundWG.Done()
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
-		for range ticker.C {
-			server.Publish("updates", &sse.Event{
-				Event: []byte("heartbeat"),
-				Data:  []byte(""),
-			})
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				server.Publish("updates", &sse.Event{
+					Event: []byte("heartbeat"),
+					Data:  []byte(""),
+				})
+			}
 		}
 	}()
 
@@ -492,7 +514,7 @@ func (m *Manager) LoadConfig() error {
 	}
 
 	for i, conf := range config {
-		ch := channel.New(conf)
+		ch := channel.New(conf, server.Config, m)
 		m.Channels.Store(entity.ChannelID(conf.Site, conf.Username), ch)
 
 		if ch.Config.IsPaused {
@@ -528,7 +550,7 @@ func (m *Manager) CreateChannel(conf *entity.ChannelConfig, shouldSave bool) err
 		return err
 	}
 
-	ch := channel.New(conf)
+	ch := channel.New(conf, server.Config, m)
 	m.Channels.Store(channelID, ch)
 
 	go ch.Resume(0)
@@ -679,15 +701,31 @@ func (m *Manager) GetChannelLiveThumb(channelID string) string {
 // Shutdown gracefully stops all active channels, saves config, and waits for
 // any recording finalization tasks to finish before returning.
 func (m *Manager) Shutdown() {
-	m.Channels.Range(func(key, value any) bool {
-		ch := value.(*channel.Channel)
-		wasPaused := ch.Config.IsPaused
-		ch.Stop()
-		ch.Config.IsPaused = wasPaused
-		return true
+	m.shutdownOnce.Do(func() {
+		m.Channels.Range(func(key, value any) bool {
+			ch := value.(*channel.Channel)
+			wasPaused := ch.Config.IsPaused
+			ch.Stop()
+			ch.Config.IsPaused = wasPaused
+			return true
+		})
+		// Persist channel list so the web UI restores them on next start.
+		_ = m.SaveConfig()
+		if m.cancel != nil {
+			m.cancel()
+		}
+		m.backgroundWG.Wait()
 	})
-	// Persist channel list so the web UI restores them on next start.
-	_ = m.SaveConfig()
+}
+
+// Notify sends a rate-limited notification through the configured desktop notifier.
+func (m *Manager) Notify(key, title, message string) {
+	notifier.Notify(key, title, message)
+}
+
+// ResetNotificationCooldown clears a notification cooldown.
+func (m *Manager) ResetNotificationCooldown(key string) {
+	notifier.Default.ResetCooldown(key)
 }
 
 // ReportCFBlock records a CF block for username and fires a global alert if
@@ -749,10 +787,15 @@ func (m *Manager) GetStats() server.StatsResponse {
 
 // diskMonitor runs every 5 minutes and fires notifications when disk usage
 // crosses the configured warning or critical thresholds.
-func (m *Manager) diskMonitor() {
+func (m *Manager) diskMonitor(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
-	for range ticker.C {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 		recPath := recordingDir(server.Config.Pattern)
 		disk, err := getDiskStats(recPath)
 		if err != nil {

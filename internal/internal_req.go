@@ -11,19 +11,22 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HeapOfChaos/goondvr/entity"
 	"github.com/HeapOfChaos/goondvr/server"
 )
 
 // Req represents an HTTP client with customized settings.
 type Req struct {
+	Config  *entity.Config
 	client  *http.Client
 	isMedia bool   // when true, omits browser-spoofing headers not needed for CDN media requests
 	referer string // CDN Referer/Origin override; only used when isMedia is true
 }
 
 // NewReq creates a new HTTP client for Chaturbate page requests.
-func NewReq() *Req {
+func NewReq(config ...*entity.Config) *Req {
 	return &Req{
+		Config:  runtimeConfig(config),
 		client: &http.Client{
 			Transport: CreateTransport(),
 		},
@@ -32,8 +35,9 @@ func NewReq() *Req {
 
 // NewMediaReq creates a new HTTP client for CDN media requests (playlists, segments).
 // It omits headers like X-Requested-With that are only needed for Chaturbate page fetches.
-func NewMediaReq() *Req {
+func NewMediaReq(config ...*entity.Config) *Req {
 	return &Req{
+		Config:  runtimeConfig(config),
 		client: &http.Client{
 			Transport: CreateTransport(),
 		},
@@ -43,14 +47,34 @@ func NewMediaReq() *Req {
 
 // NewMediaReqWithReferer creates a media HTTP client that sends the given URL as
 // Referer and Origin instead of the Chaturbate defaults. Use this for non-Chaturbate CDNs.
-func NewMediaReqWithReferer(referer string) *Req {
+func NewMediaReqWithReferer(referer string, config ...*entity.Config) *Req {
 	return &Req{
+		Config:  runtimeConfig(config),
 		client: &http.Client{
 			Transport: CreateTransport(),
 		},
 		isMedia: true,
 		referer: referer,
 	}
+}
+
+// runtimeConfig uses an explicitly supplied configuration when available, while
+// retaining the desktop global as a compatibility fallback for existing callers.
+func runtimeConfig(config []*entity.Config) *entity.Config {
+	if len(config) > 0 && config[0] != nil {
+		return config[0]
+	}
+	if server.Config != nil {
+		return server.Config
+	}
+	return &entity.Config{}
+}
+
+func (h *Req) config() *entity.Config {
+	if h.Config != nil {
+		return h.Config
+	}
+	return runtimeConfig(nil)
 }
 
 // CreateTransport initializes a custom HTTP transport.
@@ -88,7 +112,7 @@ func (h *Req) GetBytes(ctx context.Context, url string) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 
-	if server.Config.Debug && resp.StatusCode >= 400 {
+	if h.config().Debug && resp.StatusCode >= 400 {
 		fmt.Printf("[DEBUG] HTTP %d: %s\n", resp.StatusCode, req.URL)
 	}
 
@@ -101,7 +125,7 @@ func (h *Req) GetBytes(ctx context.Context, url string) ([]byte, error) {
 		return nil, fmt.Errorf("read body: %w", err)
 	}
 
-	if server.Config.Debug && shouldDumpDebugResponse(resp, b) {
+	if h.config().Debug && shouldDumpDebugResponse(resp, b) {
 		dumpDebugResponse(req.URL.String(), resp, b)
 	}
 
@@ -115,7 +139,7 @@ func (h *Req) GetBytes(ctx context.Context, url string) ([]byte, error) {
 	}
 
 	if resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("forbidden: %w", ErrPrivateStream)
+		return nil, fmt.Errorf("HTTP 403 access denied (not enough information to classify the room as private): %w", ErrHTTPForbidden)
 	}
 
 	return b, err
@@ -130,7 +154,7 @@ func (h *Req) CreateRequest(ctx context.Context, url string) (*http.Request, con
 		return nil, cancel, err
 	}
 	h.SetRequestHeaders(req)
-	if server.Config.Debug {
+	if h.config().Debug {
 		dumpDebugRequest(req)
 	}
 	return req, cancel, nil
@@ -140,7 +164,7 @@ func (h *Req) CreateRequest(ctx context.Context, url string) (*http.Request, con
 // response body as a string. This allows callers to set extra headers on the
 // request before executing it (e.g. site-specific Referer or X-Requested-With).
 func (h *Req) DoRequest(req *http.Request) (string, error) {
-	if server.Config.Debug {
+	if h.config().Debug {
 		dumpDebugRequest(req)
 	}
 
@@ -155,7 +179,7 @@ func (h *Req) DoRequest(req *http.Request) (string, error) {
 		return "", fmt.Errorf("read body: %w", err)
 	}
 
-	if server.Config.Debug && shouldDumpDebugResponse(resp, b) {
+	if h.config().Debug && shouldDumpDebugResponse(resp, b) {
 		dumpDebugResponse(req.URL.String(), resp, b)
 	}
 
@@ -169,7 +193,7 @@ func (h *Req) DoRequest(req *http.Request) (string, error) {
 	}
 
 	if resp.StatusCode == http.StatusForbidden {
-		return "", fmt.Errorf("forbidden: %w", ErrPrivateStream)
+		return "", fmt.Errorf("HTTP 403 access denied (not enough information to classify the room as private): %w", ErrHTTPForbidden)
 	}
 
 	return string(b), nil
@@ -193,23 +217,23 @@ func (h *Req) SetRequestHeaders(req *http.Request) {
 		req.Header.Set("Sec-Fetch-Dest", "empty")
 		req.Header.Set("Sec-Fetch-Mode", "cors")
 		req.Header.Set("Sec-Fetch-Site", "same-origin")
-		req.Header.Set("Referer", deriveBrowserReferer(req.URL))
+		req.Header.Set("Referer", deriveBrowserReferer(req.URL, h.config().Domain))
 
 		// X-Requested-With helps bypass Cloudflare on chaturbate.com page fetches.
 		// Do NOT send it to CDN media hosts (mmcdn.com) as it may cause rejection.
 		req.Header.Set("X-Requested-With", "XMLHttpRequest")
 	}
-	if server.Config.UserAgent != "" {
-		req.Header.Set("User-Agent", server.Config.UserAgent)
+	if h.config().UserAgent != "" {
+		req.Header.Set("User-Agent", h.config().UserAgent)
 	}
-	if shouldSendConfiguredCookies(req.URL) {
-		if cookieHeader := NormalizeCookieString(server.Config.Cookies); cookieHeader != "" {
+	if shouldSendConfiguredCookies(req.URL, h.config()) {
+		if cookieHeader := NormalizeCookieString(h.config().Cookies); cookieHeader != "" {
 			req.Header.Set("Cookie", cookieHeader)
 		}
 	}
 }
 
-func shouldSendConfiguredCookies(target *url.URL) bool {
+func shouldSendConfiguredCookies(target *url.URL, cfg *entity.Config) bool {
 	if target == nil {
 		return false
 	}
@@ -219,15 +243,16 @@ func shouldSendConfiguredCookies(target *url.URL) bool {
 		return false
 	}
 
-	if configuredHost := configuredCookieHost(); configuredHost != "" {
+	if configuredHost := configuredCookieHost(cfg); configuredHost != "" {
 		return host == configuredHost || strings.HasSuffix(host, "."+configuredHost)
 	}
 
 	return host == "chaturbate.com" || strings.HasSuffix(host, ".chaturbate.com")
 }
 
-func configuredCookieHost() string {
-	domain := strings.TrimSpace(server.Config.Domain)
+func configuredCookieHost(cfg *entity.Config) string {
+	if cfg == nil { return "" }
+	domain := strings.TrimSpace(cfg.Domain)
 	if domain == "" {
 		return ""
 	}
@@ -238,8 +263,14 @@ func configuredCookieHost() string {
 	return strings.ToLower(u.Hostname())
 }
 
-func DumpParseFailure(label, body string) {
-	if !server.Config.Debug {
+func DumpParseFailure(label, body string, config ...*entity.Config) {
+	debug := false
+	if len(config) > 0 && config[0] != nil {
+		debug = config[0].Debug
+	} else if server.Config != nil {
+		debug = server.Config.Debug
+	}
+	if !debug {
 		return
 	}
 	body = strings.TrimSpace(body)
@@ -563,8 +594,8 @@ func min(a, b int) int {
 	return b
 }
 
-func deriveBrowserReferer(target *url.URL) string {
-	base := strings.TrimRight(server.Config.Domain, "/")
+func deriveBrowserReferer(target *url.URL, domain string) string {
+	base := strings.TrimRight(domain, "/")
 	if base == "" {
 		base = "https://chaturbate.com"
 	}

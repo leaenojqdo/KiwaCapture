@@ -9,8 +9,6 @@ import (
 
 	"github.com/HeapOfChaos/goondvr/chaturbate"
 	"github.com/HeapOfChaos/goondvr/internal"
-	"github.com/HeapOfChaos/goondvr/notifier"
-	"github.com/HeapOfChaos/goondvr/server"
 	"github.com/HeapOfChaos/goondvr/site"
 	"github.com/HeapOfChaos/goondvr/stripchat"
 	"github.com/avast/retry-go/v4"
@@ -31,8 +29,14 @@ func resolveSite(siteName string) site.Site {
 func (ch *Channel) Monitor(runID uint64) {
 	defer ch.finishMonitor()
 
+	ctx, cancel := ch.WithCancel(context.Background())
+	defer cancel()
+	if ctx.Err() != nil {
+		return
+	}
+
 	s := resolveSite(ch.Config.Site)
-	req := internal.NewReq()
+	req := internal.NewReq(ch.GlobalConfig)
 	ch.Info("starting to record `%s`", ch.Config.Username)
 
 	// Seed total disk usage in the background so the UI shows it immediately.
@@ -40,18 +44,13 @@ func (ch *Channel) Monitor(runID uint64) {
 
 	// Seed StreamedAt from the site API if we haven't seen this channel stream yet.
 	if ch.StreamedAt == 0 {
-		if ts, err := s.FetchLastBroadcast(context.Background(), req, ch.Config.Username); err == nil && ts > 0 {
+		if ts, err := s.FetchLastBroadcast(ctx, req, ch.Config.Username); err == nil && ts > 0 {
 			ch.StreamedAt = ts
 			ch.Config.StreamedAt = ts
-			_ = server.Manager.SaveConfig()
+			_ = ch.host.SaveConfig()
 			ch.Update()
 		}
 	}
-
-	// Create a new context with a cancel function,
-	// the CancelFunc will be stored in the channel's CancelFunc field
-	// and will be called by `Pause` or `Stop` functions
-	ctx, _ := ch.WithCancel(context.Background())
 
 	var err error
 	for {
@@ -70,7 +69,8 @@ func (ch *Channel) Monitor(runID uint64) {
 				errors.Is(err, internal.ErrHiddenStream) ||
 				errors.Is(err, internal.ErrAgeVerification) ||
 				errors.Is(err, internal.ErrCloudflareBlocked) ||
-				errors.Is(err, internal.ErrRoomPasswordRequired)
+				errors.Is(err, internal.ErrRoomPasswordRequired) ||
+				errors.Is(err, internal.ErrHTTPForbidden)
 		}
 		onRetry := func(_ uint, err error) {
 			ch.UpdateOnlineStatus(false)
@@ -78,35 +78,33 @@ func (ch *Channel) Monitor(runID uint64) {
 			// Reset CF block count whenever a non-CF response is received.
 			if !errors.Is(err, internal.ErrCloudflareBlocked) && ch.CFBlockCount > 0 {
 				ch.CFBlockCount = 0
-				server.Manager.ResetCFBlock(ch.Config.Username)
-				notifier.Default.ResetCooldown(fmt.Sprintf(notifier.KeyCFChannel, ch.Config.Username))
+				ch.host.ResetCFBlock(ch.Config.Username)
+				ch.host.ResetNotificationCooldown(fmt.Sprintf("cf_channel:%s", ch.Config.Username))
 			}
 
 			if errors.Is(err, internal.ErrChannelOffline) {
-				ch.Info("channel is offline, try again in %d min(s)", server.Config.Interval)
+				ch.Info("channel is offline, try again in %d min(s)", ch.GlobalConfig.Interval)
 			} else if errors.Is(err, internal.ErrPrivateStream) {
-				ch.Info("channel is in a private show, try again in %d min(s)", server.Config.Interval)
+				ch.Info("channel is in a private show, try again in %d min(s)", ch.GlobalConfig.Interval)
 			} else if errors.Is(err, internal.ErrHiddenStream) {
-				ch.Info("channel is hidden, try again in %d min(s)", server.Config.Interval)
+				ch.Info("channel is hidden, try again in %d min(s)", ch.GlobalConfig.Interval)
 			} else if errors.Is(err, internal.ErrCloudflareBlocked) {
 				ch.CFBlockCount++
-				cfThresh := server.Config.CFChannelThreshold
+				cfThresh := ch.GlobalConfig.CFChannelThreshold
 				if cfThresh <= 0 {
 					cfThresh = 5
 				}
 				if ch.CFBlockCount >= cfThresh {
-					notifier.Notify(
-						fmt.Sprintf(notifier.KeyCFChannel, ch.Config.Username),
-						"⚠️ Cloudflare Block",
-						fmt.Sprintf("`%s` has been blocked by Cloudflare %d times consecutively", ch.Config.Username, ch.CFBlockCount),
-					)
+					ch.host.Notify(fmt.Sprintf("cf_channel:%s", ch.Config.Username), "⚠️ Cloudflare Block", fmt.Sprintf("`%s` has been blocked by Cloudflare %d times consecutively", ch.Config.Username, ch.CFBlockCount))
 				}
-				server.Manager.ReportCFBlock(ch.Config.Username)
-				ch.Info("channel was blocked by Cloudflare; try with `-cookies` and `-user-agent`? try again in %d min(s)", server.Config.Interval)
+				ch.host.ReportCFBlock(ch.Config.Username)
+				ch.Info("channel was blocked by Cloudflare; try with `-cookies` and `-user-agent`? try again in %d min(s)", ch.GlobalConfig.Interval)
 			} else if errors.Is(err, internal.ErrAgeVerification) {
-				ch.Info("age verification required; pass cookies with `-cookies` to authenticate, try again in %d min(s)", server.Config.Interval)
+				ch.Info("age verification required; pass cookies with `-cookies` to authenticate, try again in %d min(s)", ch.GlobalConfig.Interval)
 			} else if errors.Is(err, internal.ErrRoomPasswordRequired) {
-				ch.Info("room requires a password, try again in %d min(s)", server.Config.Interval)
+				ch.Info("room requires a password, try again in %d min(s)", ch.GlobalConfig.Interval)
+			} else if errors.Is(err, internal.ErrHTTPForbidden) {
+				ch.Info("server or CDN returned HTTP 403; this does not establish that the room is private; retrying in %d min(s)", ch.GlobalConfig.Interval)
 			} else if errors.Is(err, context.Canceled) {
 				// ...
 			} else {
@@ -115,7 +113,7 @@ func (ch *Channel) Monitor(runID uint64) {
 		}
 		delayFn := func(_ uint, err error, _ *retry.Config) time.Duration {
 			if isExpectedOffline(err) {
-				base := time.Duration(server.Config.Interval) * time.Minute
+				base := time.Duration(ch.GlobalConfig.Interval) * time.Minute
 				jitter := time.Duration(rand.Int63n(int64(base/5))) - base/10 // ±10% of interval
 				return base + jitter
 			}
@@ -185,7 +183,7 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 			thumbChanged = true
 		}
 		if changed {
-			_ = server.Manager.SaveConfig()
+			_ = ch.host.SaveConfig()
 			if thumbChanged {
 				ch.UpdateThumb()
 			}
@@ -203,7 +201,7 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 
 	ch.StreamedAt = time.Now().Unix()
 	ch.Config.StreamedAt = ch.StreamedAt
-	_ = server.Manager.SaveConfig()
+	_ = ch.host.SaveConfig()
 	ch.Sequence = 0
 	ch.NumViewers = streamInfo.NumViewers
 	if ch.LiveThumbURL != streamInfo.LiveThumbURL {
@@ -232,16 +230,17 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 
 	// Reset CF state on successful stream start.
 	ch.CFBlockCount = 0
-	notifier.Default.ResetCooldown(fmt.Sprintf(notifier.KeyCFChannel, ch.Config.Username))
-	server.Manager.ResetCFBlock(ch.Config.Username)
+	ch.host.ResetNotificationCooldown(fmt.Sprintf("cf_channel:%s", ch.Config.Username))
+	ch.host.ResetNotificationCooldown(fmt.Sprintf("stream_online:%s", ch.Config.Username))
+	ch.host.ResetCFBlock(ch.Config.Username)
 	// Notify stream online if enabled.
-	if server.Config.NotifyStreamOnline {
+	if ch.GlobalConfig.NotifyStreamOnline {
 		title := fmt.Sprintf("📡 %s is live!", ch.Config.Username)
 		body := ch.RoomTitle
 		if body == "" {
 			body = ch.Config.Username
 		}
-		notifier.Notify(fmt.Sprintf(notifier.KeyStreamOnline, ch.Config.Username), title, body)
+		ch.host.Notify(fmt.Sprintf("stream_online:%s", ch.Config.Username), title, body)
 	}
 
 	streamType := "HLS"
@@ -283,7 +282,7 @@ func (ch *Channel) handleSegmentForMonitor(runID uint64, b []byte, duration floa
 	if isMP4InitSegment(b) {
 		if normalized, err := chaturbate.NormalizeFragmentedInitForRecording(b); err == nil {
 			b = normalized
-		} else if server.Config.Debug {
+		} else if ch.GlobalConfig.Debug {
 			ch.Verbose("mp4 init normalization skipped: %v", err)
 		}
 		ch.mp4InitSegment = append(ch.mp4InitSegment[:0], b...)

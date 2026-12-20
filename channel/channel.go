@@ -10,8 +10,17 @@ import (
 
 	"github.com/HeapOfChaos/goondvr/entity"
 	"github.com/HeapOfChaos/goondvr/internal"
-	"github.com/HeapOfChaos/goondvr/server"
 )
+
+// Host provides the small set of callbacks the recording engine needs from its owner.
+type Host interface {
+	Publish(entity.Event, *entity.ChannelInfo)
+	SaveConfig() error
+	ReportCFBlock(username string)
+	ResetCFBlock(username string)
+	Notify(key, title, message string)
+	ResetNotificationCooldown(key string)
+}
 
 // Channel represents a channel instance.
 type Channel struct {
@@ -53,16 +62,23 @@ type Channel struct {
 	File           *os.File
 	mp4InitSegment []byte
 	Config         *entity.ChannelConfig
+	GlobalConfig   *entity.Config
+	host           Host
 }
 
 // New creates a new channel instance with the given manager and configuration.
-func New(conf *entity.ChannelConfig) *Channel {
+func New(conf *entity.ChannelConfig, globalConfig *entity.Config, host Host) *Channel {
+	if globalConfig == nil {
+		globalConfig = &entity.Config{}
+	}
 	ch := &Channel{
 		LogCh:            make(chan string),
 		UpdateCh:         make(chan bool),
 		ThumbCh:          make(chan bool),
 		done:             make(chan struct{}),
 		Config:           conf,
+		GlobalConfig:     globalConfig,
+		host:             host,
 		CancelFunc:       func() {},
 		RoomTitle:        conf.RoomTitle,
 		Gender:           conf.Gender,
@@ -89,13 +105,20 @@ func (ch *Channel) Publisher() {
 				ch.Logs = ch.Logs[len(ch.Logs)-100:]
 			}
 			ch.logsMu.Unlock()
-			server.Manager.Publish(entity.EventLog, ch.ExportInfo())
+			ch.publish(entity.EventLog, ch.ExportInfo())
 
 		case <-ch.UpdateCh:
-			server.Manager.Publish(entity.EventUpdate, ch.ExportInfo())
+			ch.publish(entity.EventUpdate, ch.ExportInfo())
 		case <-ch.ThumbCh:
-			server.Manager.Publish(entity.EventThumb, ch.ExportInfo())
+			ch.publish(entity.EventThumb, ch.ExportInfo())
 		}
+	}
+}
+
+// publish forwards an event to the owning engine/manager when one is attached.
+func (ch *Channel) publish(event entity.Event, info *entity.ChannelInfo) {
+	if ch.host != nil {
+		ch.host.Publish(event, info)
 	}
 }
 
@@ -104,8 +127,17 @@ func (ch *Channel) Publisher() {
 //
 // This is used to cancel the context when the channel is stopped or paused.
 func (ch *Channel) WithCancel(ctx context.Context) (context.Context, context.CancelFunc) {
-	ctx, ch.CancelFunc = context.WithCancel(ctx)
-	return ctx, ch.CancelFunc
+	ctx, cancel := context.WithCancel(ctx)
+	ch.monitorMu.Lock()
+	shouldCancel := ch.Config.IsPaused || !ch.monitorRunning
+	if !shouldCancel {
+		ch.CancelFunc = cancel
+	}
+	ch.monitorMu.Unlock()
+	if shouldCancel {
+		cancel()
+	}
+	return ctx, cancel
 }
 
 // Info logs an informational message to both the browser log and stdout.
@@ -120,7 +152,7 @@ func (ch *Channel) Info(format string, a ...any) {
 func (ch *Channel) Verbose(format string, a ...any) {
 	msg := fmt.Sprintf(format, a...)
 	ch.sendLog(fmt.Sprintf("%s [INFO] %s", time.Now().Format("15:04"), msg))
-	if server.Config.Debug {
+	if ch.GlobalConfig.Debug {
 		log.Printf(" INFO [%s] %s", ch.Config.Username, msg)
 	}
 }
@@ -152,7 +184,7 @@ func (ch *Channel) ExportInfo() *entity.ChannelInfo {
 	copy(logs, ch.Logs)
 	ch.logsMu.RUnlock()
 
-	siteDomain := server.Config.Domain // default to Chaturbate domain
+	siteDomain := ch.GlobalConfig.Domain // default to Chaturbate domain
 	if ch.Config.Site == "stripchat" {
 		siteDomain = "https://stripchat.com/"
 	}
@@ -176,7 +208,7 @@ func (ch *Channel) ExportInfo() *entity.ChannelInfo {
 		TotalDiskUsage:   internal.FormatFilesize(int(totalDiskUsageBytes)),
 		Filename:         filename,
 		Logs:             logs,
-		GlobalConfig:     server.Config,
+		GlobalConfig:     ch.GlobalConfig,
 		RoomTitle:        ch.RoomTitle,
 		Gender:           ch.Gender,
 		NumViewers:       ch.NumViewers,
@@ -195,8 +227,9 @@ func (ch *Channel) Pause() {
 	ch.monitorMu.Lock()
 	ch.monitorRestartRequested = false
 	ch.Config.IsPaused = true
+	cancel := ch.CancelFunc
 	ch.monitorMu.Unlock()
-	ch.CancelFunc()
+	cancel()
 
 	ch.Update()
 	ch.Info("channel paused")
@@ -208,8 +241,9 @@ func (ch *Channel) Stop() {
 	ch.monitorMu.Lock()
 	ch.monitorRestartRequested = false
 	ch.Config.IsPaused = true
+	cancel := ch.CancelFunc
 	ch.monitorMu.Unlock()
-	ch.CancelFunc()
+	cancel()
 	ch.waitForMonitorStop()
 	ch.waitForFinalizations()
 
