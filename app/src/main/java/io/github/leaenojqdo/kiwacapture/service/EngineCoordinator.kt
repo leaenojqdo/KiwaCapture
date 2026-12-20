@@ -43,6 +43,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
 
 enum class EngineLifecycleState {
@@ -98,7 +102,8 @@ class EngineCoordinator(
                 GomobileEngineFactory.probe()
             } else {
                 EngineBridgeStatus(aarBundledAtBuild = true, runtimeClassFound = true, resolvedClassName = "injected")
-            }
+            },
+            activeLogs = loadPersistedLogs()
         )
     )
     val state: StateFlow<EngineCoordinatorSnapshot> = _state.asStateFlow()
@@ -499,7 +504,72 @@ class EngineCoordinator(
     }
 
     fun clearLogs() {
+        synchronized(logFileLock) {
+            runCatching { activityLogFile.delete() }
+        }
         _state.update { it.copy(activeLogs = emptyList()) }
+    }
+
+    /** Returns a support-friendly text export. Secrets are redacted before persistence. */
+    fun exportLogsText(): String {
+        val snapshot = _state.value.activeLogs
+        val formatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+        return buildString {
+            appendLine("KiwaCapture diagnostic log")
+            appendLine("Events: ${snapshot.size}")
+            appendLine("Sensitive values are redacted automatically.")
+            appendLine()
+            snapshot.forEach { item ->
+                append(formatter.format(Date(item.timestampMillis)))
+                append(" [").append(item.severity.name).append("]")
+                item.channelId?.let { append(" [").append(it).append("]") }
+                append(" ").appendLine(item.message)
+            }
+        }
+    }
+
+    private val activityLogFile: File
+        get() = File(context.filesDir, "activity.log")
+
+    private val logFileLock = Any()
+
+    private fun loadPersistedLogs(): List<ActivityLogItem> = synchronized(logFileLock) {
+        runCatching {
+            if (!activityLogFile.isFile) return@synchronized emptyList()
+            activityLogFile.readLines(Charsets.UTF_8).mapNotNull { line ->
+                val parts = line.split('|', limit = 4)
+                if (parts.size != 4) return@mapNotNull null
+                val timestamp = parts[0].toLongOrNull() ?: return@mapNotNull null
+                val severity = runCatching { LogSeverity.valueOf(parts[1]) }.getOrNull()
+                    ?: return@mapNotNull null
+                val decoder = Base64.getUrlDecoder()
+                val channel = parts[2].takeIf { it != "-" }?.let {
+                    runCatching { String(decoder.decode(it), Charsets.UTF_8) }.getOrNull()
+                }
+                val message = runCatching { String(decoder.decode(parts[3]), Charsets.UTF_8) }.getOrNull()
+                    ?: return@mapNotNull null
+                ActivityLogItem(timestamp, timestamp, channel, severity, message)
+            }.takeLast(MAX_LOG_ITEMS).mapIndexed { index, item -> item.copy(id = index.toLong() + 1L) }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun persistLogs(logs: List<ActivityLogItem>) = synchronized(logFileLock) {
+        runCatching {
+            val encoder = Base64.getUrlEncoder().withoutPadding()
+            val content = logs.joinToString(separator = "\n", postfix = if (logs.isEmpty()) "" else "\n") { item ->
+                val channel = item.channelId?.let {
+                    encoder.encodeToString(it.toByteArray(Charsets.UTF_8))
+                } ?: "-"
+                val message = encoder.encodeToString(item.message.toByteArray(Charsets.UTF_8))
+                "${item.timestampMillis}|${item.severity.name}|$channel|$message"
+            }
+            val temp = File(context.filesDir, "activity.log.tmp")
+            temp.writeText(content, Charsets.UTF_8)
+            if (!temp.renameTo(activityLogFile)) {
+                activityLogFile.writeText(content, Charsets.UTF_8)
+                temp.delete()
+            }
+        }
     }
 
     private fun startPollingLoop() {
@@ -687,6 +757,7 @@ class EngineCoordinator(
         )
         _state.update { snap ->
             val next = (snap.activeLogs + item).takeLast(MAX_LOG_ITEMS)
+            persistLogs(next)
             snap.copy(activeLogs = next)
         }
     }
