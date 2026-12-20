@@ -716,6 +716,25 @@ func (m *Manager) Shutdown() {
 	})
 }
 
+// NotifyCFChannel sends a rate-limited notification for repeated Cloudflare blocks.
+func (m *Manager) NotifyCFChannel(username string, count int) {
+	notifier.Notify(
+		fmt.Sprintf(notifier.KeyCFChannel, username),
+		"⚠️ Cloudflare Block",
+		fmt.Sprintf("`%s` has been blocked by Cloudflare %d times consecutively", username, count),
+	)
+}
+
+// ResetCFNotification clears the per-channel Cloudflare notification cooldown.
+func (m *Manager) ResetCFNotification(username string) {
+	notifier.Default.ResetCooldown(fmt.Sprintf(notifier.KeyCFChannel, username))
+}
+
+// NotifyStreamOnline sends the configured stream-online notification.
+func (m *Manager) NotifyStreamOnline(username, title, message string) {
+	notifier.Notify(fmt.Sprintf(notifier.KeyStreamOnline, username), title, message)
+}
+
 // ReportCFBlock records a CF block for username and fires a global alert if
 // enough channels have been blocked within the current poll window.
 func (m *Manager) ReportCFBlock(username string) {

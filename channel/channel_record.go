@@ -9,7 +9,6 @@ import (
 
 	"github.com/HeapOfChaos/goondvr/chaturbate"
 	"github.com/HeapOfChaos/goondvr/internal"
-	"github.com/HeapOfChaos/goondvr/notifier"
 	"github.com/HeapOfChaos/goondvr/site"
 	"github.com/HeapOfChaos/goondvr/stripchat"
 	"github.com/avast/retry-go/v4"
@@ -80,7 +79,7 @@ func (ch *Channel) Monitor(runID uint64) {
 			if !errors.Is(err, internal.ErrCloudflareBlocked) && ch.CFBlockCount > 0 {
 				ch.CFBlockCount = 0
 				ch.host.ResetCFBlock(ch.Config.Username)
-				notifier.Default.ResetCooldown(fmt.Sprintf(notifier.KeyCFChannel, ch.Config.Username))
+				ch.host.ResetCFNotification(ch.Config.Username)
 			}
 
 			if errors.Is(err, internal.ErrChannelOffline) {
@@ -96,11 +95,7 @@ func (ch *Channel) Monitor(runID uint64) {
 					cfThresh = 5
 				}
 				if ch.CFBlockCount >= cfThresh {
-					notifier.Notify(
-						fmt.Sprintf(notifier.KeyCFChannel, ch.Config.Username),
-						"⚠️ Cloudflare Block",
-						fmt.Sprintf("`%s` has been blocked by Cloudflare %d times consecutively", ch.Config.Username, ch.CFBlockCount),
-					)
+					ch.host.NotifyCFChannel(ch.Config.Username, ch.CFBlockCount)
 				}
 				ch.host.ReportCFBlock(ch.Config.Username)
 				ch.Info("channel was blocked by Cloudflare; try with `-cookies` and `-user-agent`? try again in %d min(s)", ch.GlobalConfig.Interval)
@@ -235,7 +230,7 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 
 	// Reset CF state on successful stream start.
 	ch.CFBlockCount = 0
-	notifier.Default.ResetCooldown(fmt.Sprintf(notifier.KeyCFChannel, ch.Config.Username))
+	ch.host.ResetCFNotification(ch.Config.Username)
 	ch.host.ResetCFBlock(ch.Config.Username)
 	// Notify stream online if enabled.
 	if ch.GlobalConfig.NotifyStreamOnline {
@@ -244,7 +239,7 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 		if body == "" {
 			body = ch.Config.Username
 		}
-		notifier.Notify(fmt.Sprintf(notifier.KeyStreamOnline, ch.Config.Username), title, body)
+		ch.host.NotifyStreamOnline(ch.Config.Username, title, body)
 	}
 
 	streamType := "HLS"
