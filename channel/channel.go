@@ -104,8 +104,17 @@ func (ch *Channel) Publisher() {
 //
 // This is used to cancel the context when the channel is stopped or paused.
 func (ch *Channel) WithCancel(ctx context.Context) (context.Context, context.CancelFunc) {
-	ctx, ch.CancelFunc = context.WithCancel(ctx)
-	return ctx, ch.CancelFunc
+	ctx, cancel := context.WithCancel(ctx)
+	ch.monitorMu.Lock()
+	shouldCancel := ch.Config.IsPaused || !ch.monitorRunning
+	if !shouldCancel {
+		ch.CancelFunc = cancel
+	}
+	ch.monitorMu.Unlock()
+	if shouldCancel {
+		cancel()
+	}
+	return ctx, cancel
 }
 
 // Info logs an informational message to both the browser log and stdout.
@@ -195,8 +204,9 @@ func (ch *Channel) Pause() {
 	ch.monitorMu.Lock()
 	ch.monitorRestartRequested = false
 	ch.Config.IsPaused = true
+	cancel := ch.CancelFunc
 	ch.monitorMu.Unlock()
-	ch.CancelFunc()
+	cancel()
 
 	ch.Update()
 	ch.Info("channel paused")
@@ -208,8 +218,9 @@ func (ch *Channel) Stop() {
 	ch.monitorMu.Lock()
 	ch.monitorRestartRequested = false
 	ch.Config.IsPaused = true
+	cancel := ch.CancelFunc
 	ch.monitorMu.Unlock()
-	ch.CancelFunc()
+	cancel()
 	ch.waitForMonitorStop()
 	ch.waitForFinalizations()
 
