@@ -263,8 +263,14 @@ func configuredCookieHost(cfg *entity.Config) string {
 	return strings.ToLower(u.Hostname())
 }
 
-func DumpParseFailure(label, body string) {
-	if !h.config().Debug {
+func DumpParseFailure(label, body string, config ...*entity.Config) {
+	debug := false
+	if len(config) > 0 && config[0] != nil {
+		debug = config[0].Debug
+	} else if server.Config != nil {
+		debug = server.Config.Debug
+	}
+	if !debug {
 		return
 	}
 	body = strings.TrimSpace(body)

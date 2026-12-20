@@ -55,7 +55,7 @@ func TestReqUsesInjectedConfigWithoutGlobalConfig(t *testing.T) {
 		UserAgent: "KiwaCapture-Test",
 	}
 	req := NewReq(cfg)
-	httpReq, cancel, err := req.CreateRequest(context.Background(), "https://example.test/api/sample/")
+	httpReq, cancel, err := req.CreateRequest(context.Background(), "https://example.test/api/chatvideocontext/sample/")
 	if err != nil { t.Fatal(err) }
 	defer cancel()
 
