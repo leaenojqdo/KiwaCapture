@@ -89,7 +89,11 @@ class EngineCoordinator(
     private val pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS
 ) {
     private val engineMutex = Mutex()
-    private val logIdGen = AtomicLong(1L)
+    private val activityLogFile: File
+        get() = File(context.filesDir, "activity.log")
+    private val logFileLock = Any()
+    private val initialLogs = loadPersistedLogs()
+    private val logIdGen = AtomicLong((initialLogs.maxOfOrNull { it.id } ?: 0L) + 1L)
 
     @Volatile
     private var activeEngine: EngineBackend? = null
@@ -103,7 +107,7 @@ class EngineCoordinator(
             } else {
                 EngineBridgeStatus(aarBundledAtBuild = true, runtimeClassFound = true, resolvedClassName = "injected")
             },
-            activeLogs = loadPersistedLogs()
+            activeLogs = initialLogs
         )
     )
     val state: StateFlow<EngineCoordinatorSnapshot> = _state.asStateFlow()
@@ -527,11 +531,6 @@ class EngineCoordinator(
             }
         }
     }
-
-    private val activityLogFile: File
-        get() = File(context.filesDir, "activity.log")
-
-    private val logFileLock = Any()
 
     private fun loadPersistedLogs(): List<ActivityLogItem> = synchronized(logFileLock) {
         runCatching {
