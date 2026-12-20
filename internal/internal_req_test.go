@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/HeapOfChaos/goondvr/entity"
-	"github.com/HeapOfChaos/goondvr/server"
 )
 
 func TestCreateTransportDoesNotDisableTLSVerification(t *testing.T) {
@@ -21,10 +20,6 @@ func TestCreateTransportDoesNotDisableTLSVerification(t *testing.T) {
 }
 
 func TestHTTP403IsNotClassifiedAsPrivateStream(t *testing.T) {
-	previousConfig := server.Config
-	server.Config = &entity.Config{}
-	t.Cleanup(func() { server.Config = previousConfig })
-
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte("ordinary access denied"))
@@ -45,10 +40,6 @@ func TestHTTP403IsNotClassifiedAsPrivateStream(t *testing.T) {
 }
 
 func TestReqUsesInjectedConfigWithoutGlobalConfig(t *testing.T) {
-	previousConfig := server.Config
-	server.Config = nil
-	t.Cleanup(func() { server.Config = previousConfig })
-
 	cfg := &entity.Config{
 		Domain:   "https://example.test/",
 		Cookies:  "session=secret-value",

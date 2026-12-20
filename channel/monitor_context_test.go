@@ -45,3 +45,27 @@ func TestNewUsesInjectedRuntimeConfigAndHost(t *testing.T) {
 		t.Fatalf("export did not use injected runtime config: %+v", info)
 	}
 }
+
+func TestStopPreventsAQueuedResumeFromRestartingChannel(t *testing.T) {
+	ch := New(&entity.ChannelConfig{Username: "stopped", Site: "chaturbate"}, &entity.Config{}, fakeChannelHost{})
+	ch.Stop()
+	if _, ok := ch.requestMonitorStart(); ok {
+		t.Fatal("permanently stopped channel must not start another monitor")
+	}
+}
+
+func TestPauseInvalidatesQueuedResumeGeneration(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := New(&entity.ChannelConfig{Username: "queued", Site: "chaturbate"}, &entity.Config{}, fakeChannelHost{}, ctx)
+	ch.Resume(60)
+	ch.monitorMu.Lock()
+	generation := ch.resumeGeneration
+	ch.monitorMu.Unlock()
+
+	ch.PauseAndWait()
+	if _, ok := ch.requestMonitorStart(generation); ok {
+		t.Fatal("a resume queued before Pause must not restart the channel")
+	}
+	cancel()
+	ch.Stop()
+}

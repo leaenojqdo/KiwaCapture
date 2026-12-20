@@ -14,9 +14,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/HeapOfChaos/goondvr/entity"
 	"github.com/HeapOfChaos/goondvr/internal"
-	"github.com/HeapOfChaos/goondvr/server"
 )
+
+func mouflonConfig(config []*entity.Config) *entity.Config {
+	if len(config) > 0 && config[0] != nil {
+		return config[0]
+	}
+	return &entity.Config{}
+}
 
 var (
 	pdkeyMu        sync.Mutex
@@ -31,7 +38,8 @@ var (
 // ResolveMediaPKey returns the pkey value the current Stripchat MMP player uses
 // when it rewrites playlist URLs. This differs from the pkey in the master
 // playlist and must be derived from the current player JS.
-func ResolveMediaPKey(ctx context.Context, pkey string) string {
+func ResolveMediaPKey(ctx context.Context, pkey string, config ...*entity.Config) string {
+	cfg := mouflonConfig(config)
 	if pkey == "" {
 		return ""
 	}
@@ -48,7 +56,7 @@ func ResolveMediaPKey(ctx context.Context, pkey string) string {
 	}
 	pdkeyMu.Unlock()
 
-	key, err := fetchMediaPKeyFromPlayer(ctx)
+	key, err := fetchMediaPKeyFromPlayer(ctx, cfg)
 
 	pdkeyMu.Lock()
 	defer pdkeyMu.Unlock()
@@ -60,7 +68,7 @@ func ResolveMediaPKey(ctx context.Context, pkey string) string {
 		return pkey
 	}
 	mediaPKey = key
-	if server.Config.Debug {
+	if cfg.Debug {
 		fmt.Printf("[DEBUG] mouflon: player pkey resolved (%d chars)\n", len(key))
 	}
 	return key
@@ -69,10 +77,11 @@ func ResolveMediaPKey(ctx context.Context, pkey string) string {
 // ResolvePDKey returns the MOUFLON v2 decryption key for the given pkey.
 // Priority: manual override -> verified key -> triggers auto-extraction (candidates
 // will be tested against a live token later via TryFindWorkingKey).
-func ResolvePDKey(ctx context.Context, pkey string) string {
+func ResolvePDKey(ctx context.Context, pkey string, config ...*entity.Config) string {
+	cfg := mouflonConfig(config)
 	// Manual override always wins.
-	if server.Config.StripchatPDKey != "" {
-		return server.Config.StripchatPDKey
+	if cfg.StripchatPDKey != "" {
+		return cfg.StripchatPDKey
 	}
 
 	pdkeyMu.Lock()
@@ -85,13 +94,13 @@ func ResolvePDKey(ctx context.Context, pkey string) string {
 	// Auto-extract candidate keys from the mmp player JS (once).
 	if !pdkeyFetched {
 		pdkeyFetched = true
-		candidates, err := fetchCandidateKeysFromPlayer(ctx)
+		candidates, err := fetchCandidateKeysFromPlayer(ctx, cfg)
 		if err != nil {
 			fmt.Printf("[stripchat] WARNING: auto-extract MOUFLON keys failed: %v\n", err)
 			fmt.Println("[stripchat] Use --stripchat-pdkey to set the decryption key manually.")
 		} else {
 			candidateKeys = candidates
-			if server.Config.Debug {
+			if cfg.Debug {
 				fmt.Printf("[DEBUG] mouflon: extracted %d candidate keys from player JS\n", len(candidates))
 			}
 		}
@@ -107,7 +116,8 @@ func ResolvePDKey(ctx context.Context, pkey string) string {
 // TryFindWorkingKey tests all candidate keys against a sample MOUFLON-encrypted
 // URI. Returns the verified pdkey, or empty string if none produce valid output.
 // This is called from decodeMouflon on the first encrypted segment.
-func TryFindWorkingKey(sampleURI string) string {
+func TryFindWorkingKey(sampleURI string, config ...*entity.Config) string {
+	cfg := mouflonConfig(config)
 	pdkeyMu.Lock()
 	defer pdkeyMu.Unlock()
 
@@ -117,11 +127,11 @@ func TryFindWorkingKey(sampleURI string) string {
 	if len(verifiedPDMask) > 0 {
 		return "derived"
 	}
-	if server.Config.StripchatPDKey != "" {
-		return server.Config.StripchatPDKey
+	if cfg.StripchatPDKey != "" {
+		return cfg.StripchatPDKey
 	}
 
-	if server.Config.Debug {
+	if cfg.Debug {
 		fmt.Printf("[DEBUG] mouflon: testing %d candidate keys against sample URI\n", len(candidateKeys))
 	}
 
@@ -133,12 +143,12 @@ func TryFindWorkingKey(sampleURI string) string {
 		if isPrintableASCII(result) {
 			verifiedPDKey = key
 			fmt.Printf("[stripchat] MOUFLON: found working pdkey (%d chars) by testing %d candidates\n", len(key), len(candidateKeys))
-			if server.Config.Debug {
+			if cfg.Debug {
 				fmt.Printf("[DEBUG] mouflon: verified pdkey=%q decrypted sample=%q\n", key, string(result))
 			}
 			return key
 		}
-		if server.Config.Debug {
+		if cfg.Debug {
 			fmt.Printf("[DEBUG] mouflon: candidate %q -> non-printable (hex=%x)\n", key, result)
 		}
 	}
@@ -147,7 +157,7 @@ func TryFindWorkingKey(sampleURI string) string {
 		fmt.Printf("[stripchat] WARNING: none of %d candidate keys produced valid decryption\n", len(candidateKeys))
 	}
 	if len(verifiedPDMask) > 0 {
-		if server.Config.Debug {
+		if cfg.Debug {
 			fmt.Printf("[DEBUG] mouflon: using derived browser mask (%d bytes)\n", len(verifiedPDMask))
 		}
 		return "derived"
@@ -201,7 +211,8 @@ var reToken = regexp.MustCompile(`_(\d+)_([^_]+)_(\d+)`)
 // DecryptMouflonURI decrypts the encrypted token in a MOUFLON v2 segment URI.
 // Algorithm: reverse token -> base64-decode -> XOR with cyclic SHA256(pdkey).
 // Returns an error if the decrypted result contains non-printable bytes.
-func DecryptMouflonURI(uri, pdkey string) (string, error) {
+func DecryptMouflonURI(uri, pdkey string, config ...*entity.Config) (string, error) {
+	cfg := mouflonConfig(config)
 	m := reToken.FindStringSubmatch(uri)
 	if m == nil {
 		return uri, nil
@@ -219,7 +230,7 @@ func DecryptMouflonURI(uri, pdkey string) (string, error) {
 
 	decryptedPart := string(result)
 
-	if server.Config.Debug {
+	if cfg.Debug {
 		fmt.Printf("[DEBUG] mouflon decrypt: %q → %q\n", encryptedPart, decryptedPart)
 	}
 
@@ -231,7 +242,8 @@ func DecryptMouflonURI(uri, pdkey string) (string, error) {
 // LearnDecryptMaskFromPair derives the XOR mask used by Stripchat's MOUFLON URI
 // obfuscation from an encrypted playlist URI and the real segment URI observed
 // in a browser request. This avoids needing the original pdkey string.
-func LearnDecryptMaskFromPair(encryptedURI, resolvedURI string) bool {
+func LearnDecryptMaskFromPair(encryptedURI, resolvedURI string, config ...*entity.Config) bool {
+	cfg := mouflonConfig(config)
 	encryptedMatch := reToken.FindStringSubmatch(encryptedURI)
 	resolvedMatch := reToken.FindStringSubmatch(resolvedURI)
 	if encryptedMatch == nil || resolvedMatch == nil {
@@ -257,7 +269,7 @@ func LearnDecryptMaskFromPair(encryptedURI, resolvedURI string) bool {
 	verifiedPDMask = mask
 	pdkeyMu.Unlock()
 
-	if server.Config.Debug {
+	if cfg.Debug {
 		fmt.Printf("[DEBUG] mouflon: derived browser mask from segment pair (%d bytes)\n", len(mask))
 	}
 	return true
@@ -346,8 +358,9 @@ func padBase64(s string) string {
 // JS chunk that contains MOUFLON code, and extracts ALL 16-character alphanumeric
 // strings as candidate decryption keys. The correct pdkey is hidden among these
 // candidates (Stripchat places decoy keys in visible objects to mislead scrapers).
-func fetchCandidateKeysFromPlayer(ctx context.Context) ([]string, error) {
-	mainJS, err := fetchMMPMainJS(ctx)
+func fetchCandidateKeysFromPlayer(ctx context.Context, config ...*entity.Config) ([]string, error) {
+	cfg := mouflonConfig(config)
+	mainJS, err := fetchMMPMainJS(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -358,8 +371,9 @@ func fetchCandidateKeysFromPlayer(ctx context.Context) ([]string, error) {
 	return nil, fmt.Errorf("no candidate keys extracted from player JS")
 }
 
-func fetchMediaPKeyFromPlayer(ctx context.Context) (string, error) {
-	mainJS, err := fetchMMPMainJS(ctx)
+func fetchMediaPKeyFromPlayer(ctx context.Context, config ...*entity.Config) (string, error) {
+	cfg := mouflonConfig(config)
+	mainJS, err := fetchMMPMainJS(ctx, cfg)
 	if err != nil {
 		return "", err
 	}
@@ -369,11 +383,12 @@ func fetchMediaPKeyFromPlayer(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("could not extract player pkey from mmp main.js")
 }
 
-func fetchMMPMainJS(ctx context.Context) (string, error) {
+func fetchMMPMainJS(ctx context.Context, config ...*entity.Config) (string, error) {
+	cfg := mouflonConfig(config)
 	ctx2, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	pageBody, err := fetchStripchatPlayerPage(ctx2, "https://stripchat.com/")
+	pageBody, err := fetchStripchatPlayerPage(ctx2, "https://stripchat.com/", cfg)
 	if err != nil {
 		return "", fmt.Errorf("fetch stripchat homepage: %w", err)
 	}
@@ -395,20 +410,20 @@ func fetchMMPMainJS(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("could not find mmp player base URL in Stripchat page")
 	}
 
-	if server.Config.Debug {
+	if cfg.Debug {
 		fmt.Printf("[DEBUG] mouflon: player base URL: %s\n", baseURL)
 	}
 
-	req := internal.NewMediaReqWithReferer("https://stripchat.com/")
+	req := internal.NewMediaReqWithReferer("https://stripchat.com/", cfg)
 	ctxMain, cancelMain := context.WithTimeout(ctx, 15*time.Second)
 	mainJS, err := req.Get(ctxMain, baseURL+"main.js")
 	cancelMain()
 	if err == nil {
-		if server.Config.Debug {
+		if cfg.Debug {
 			fmt.Printf("[DEBUG] mouflon: fetched main.js (%d bytes)\n", len(mainJS))
 		}
 		return mainJS, nil
-	} else if server.Config.Debug {
+	} else if cfg.Debug {
 		fmt.Printf("[DEBUG] mouflon: fetch main.js failed: %v\n", err)
 	}
 
@@ -424,7 +439,7 @@ func fetchMMPMainJS(ctx context.Context) (string, error) {
 		}
 	}
 
-	if server.Config.Debug {
+	if cfg.Debug {
 		fmt.Printf("[DEBUG] mouflon: found %d chunk URLs\n", len(uniqueChunks))
 	}
 
@@ -441,7 +456,7 @@ func fetchMMPMainJS(ctx context.Context) (string, error) {
 			continue
 		}
 
-		if server.Config.Debug {
+		if cfg.Debug {
 			fmt.Printf("[DEBUG] mouflon: chunk %s contains MOUFLON code (%d bytes)\n", chunkName, len(jsBody))
 		}
 		if strings.Contains(jsBody, "MOUFLON") {
@@ -478,12 +493,13 @@ func unescapeConfigString(s string) string {
 	return s
 }
 
-func fetchStripchatPlayerPage(ctx context.Context, pageURL string) (string, error) {
+func fetchStripchatPlayerPage(ctx context.Context, pageURL string, config ...*entity.Config) (string, error) {
+	cfg := mouflonConfig(config)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {
 		return "", err
 	}
-	setStripchatBrowserHeaders(req)
+	setStripchatBrowserHeaders(req, cfg)
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -502,8 +518,8 @@ func fetchStripchatPlayerPage(ctx context.Context, pageURL string) (string, erro
 	return string(b), nil
 }
 
-func setStripchatBrowserHeaders(req *http.Request) {
-	ua := server.Config.UserAgent
+func setStripchatBrowserHeaders(req *http.Request, cfg *entity.Config) {
+	ua := cfg.UserAgent
 	if ua == "" {
 		ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 	}

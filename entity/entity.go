@@ -83,6 +83,7 @@ type ChannelInfo struct {
 	ViewMode         string
 	IsOnline         bool
 	IsPaused         bool
+	Finalizing       bool
 	Username         string
 	Duration         string
 	Filesize         string
@@ -121,6 +122,7 @@ type Config struct {
 	Cookies             string
 	UserAgent           string
 	Domain              string
+	RecordingRoot       string `json:"recording_root,omitempty"` // private staging root supplied by the host platform
 	CompletedDir        string
 	FinalizeMode        string
 	FFmpegEncoder       string

@@ -14,14 +14,35 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HeapOfChaos/goondvr/entity"
 	"github.com/HeapOfChaos/goondvr/internal"
-	"github.com/HeapOfChaos/goondvr/server"
 	"github.com/HeapOfChaos/goondvr/site"
 	"github.com/HeapOfChaos/goondvr/stripchat"
 	"github.com/avast/retry-go/v4"
 	"github.com/grafov/m3u8"
 	"github.com/samber/lo"
 )
+
+// requestConfig returns a non-nil per-request configuration without consulting
+// desktop package globals. Callers that need browser settings must pass them
+// explicitly through the request configuration.
+func requestConfig(req *internal.Req) *entity.Config {
+	if req != nil && req.Config != nil {
+		return req.Config
+	}
+	return &entity.Config{Domain: "https://chaturbate.com/"}
+}
+
+func configForPlaylist(config []*entity.Config) *entity.Config {
+	if len(config) > 0 && config[0] != nil {
+		return config[0]
+	}
+	return &entity.Config{Domain: "https://chaturbate.com/"}
+}
+
+func debugEnabled(debug []bool) bool {
+	return len(debug) > 0 && debug[0]
+}
 
 // Chaturbate implements site.Site for the Chaturbate platform.
 type Chaturbate struct{}
@@ -73,8 +94,8 @@ type Client struct {
 	Req *internal.Req
 }
 
-func NewClient() *Client {
-	return &Client{Req: internal.NewReq()}
+func NewClient(config ...*entity.Config) *Client {
+	return &Client{Req: internal.NewReq(config...)}
 }
 
 func (c *Client) GetStream(ctx context.Context, username string) (*Stream, error) {
@@ -93,26 +114,27 @@ type apiResponse struct {
 }
 
 func FetchStream(ctx context.Context, client *internal.Req, username string) (*Stream, error) {
-	apiURL := fmt.Sprintf("%sapi/chatvideocontext/%s/", server.Config.Domain, username)
+	cfg := requestConfig(client)
+	apiURL := fmt.Sprintf("%sapi/chatvideocontext/%s/", cfg.Domain, username)
 	body, err := client.Get(ctx, apiURL)
 	if err != nil {
 		if errors.Is(err, internal.ErrCloudflareBlocked) {
-			if body, berr := internal.BrowserAPIGet(ctx, server.Config.Domain, apiURL); berr == nil {
-				if stream, perr := parseAPIStream(username, body); perr == nil ||
+			if body, berr := internal.BrowserAPIGet(ctx, cfg.Domain, apiURL); berr == nil {
+				if stream, perr := parseAPIStream(username, body, cfg.Debug); perr == nil ||
 					errors.Is(perr, internal.ErrChannelOffline) ||
 					errors.Is(perr, internal.ErrPrivateStream) ||
 					errors.Is(perr, internal.ErrHiddenStream) ||
 					errors.Is(perr, internal.ErrRoomPasswordRequired) {
 					return stream, perr
-				} else if server.Config.Debug {
+				} else if cfg.Debug {
 					fmt.Printf("[DEBUG] browser API parse failed for %s stream fetch: %v\n", username, perr)
 				}
-			} else if server.Config.Debug {
+			} else if cfg.Debug {
 				fmt.Printf("[DEBUG] browser API fallback failed for %s stream fetch: %v\n", username, berr)
 			}
-			if stream, berr := fetchStreamFromBrowserPage(ctx, username); berr == nil || errors.Is(berr, internal.ErrChannelOffline) || errors.Is(berr, internal.ErrPrivateStream) || errors.Is(berr, internal.ErrHiddenStream) || errors.Is(berr, internal.ErrRoomPasswordRequired) {
+			if stream, berr := fetchStreamFromBrowserPage(ctx, username, cfg); berr == nil || errors.Is(berr, internal.ErrChannelOffline) || errors.Is(berr, internal.ErrPrivateStream) || errors.Is(berr, internal.ErrHiddenStream) || errors.Is(berr, internal.ErrRoomPasswordRequired) {
 				return stream, berr
-			} else if server.Config.Debug {
+			} else if cfg.Debug {
 				fmt.Printf("[DEBUG] browser fallback failed for %s stream fetch: %v\n", username, berr)
 			}
 			return nil, fmt.Errorf("failed to get stream info: %w (browser fallback failed)", err)
@@ -131,22 +153,23 @@ type bioResponse struct {
 // FetchLastBroadcast calls the biocontext API and returns the last_broadcast
 // time as a Unix timestamp, or 0 if unavailable.
 func FetchLastBroadcast(ctx context.Context, req *internal.Req, username string) (int64, error) {
-	apiURL := fmt.Sprintf("%sapi/biocontext/%s/", server.Config.Domain, username)
+	cfg := requestConfig(req)
+	apiURL := fmt.Sprintf("%sapi/biocontext/%s/", cfg.Domain, username)
 	body, err := req.Get(ctx, apiURL)
 	if err != nil {
 		if errors.Is(err, internal.ErrCloudflareBlocked) {
-			if body, berr := internal.BrowserAPIGet(ctx, server.Config.Domain, apiURL); berr == nil {
+			if body, berr := internal.BrowserAPIGet(ctx, cfg.Domain, apiURL); berr == nil {
 				if ts, perr := parseAPILastBroadcast(body); perr == nil {
 					return ts, nil
-				} else if server.Config.Debug {
+				} else if cfg.Debug {
 					fmt.Printf("[DEBUG] browser API parse failed for %s biocontext fetch: %v\n", username, perr)
 				}
-			} else if server.Config.Debug {
+			} else if cfg.Debug {
 				fmt.Printf("[DEBUG] browser API fallback failed for %s biocontext fetch: %v\n", username, berr)
 			}
-			if ts, berr := fetchLastBroadcastFromBrowserPage(ctx, username); berr == nil {
+			if ts, berr := fetchLastBroadcastFromBrowserPage(ctx, username, cfg); berr == nil {
 				return ts, nil
-			} else if server.Config.Debug {
+			} else if cfg.Debug {
 				fmt.Printf("[DEBUG] browser fallback failed for %s biocontext fetch: %v\n", username, berr)
 			}
 			return 0, fmt.Errorf("fetch biocontext: %w (browser fallback failed)", err)
@@ -156,10 +179,10 @@ func FetchLastBroadcast(ctx context.Context, req *internal.Req, username string)
 	return parseAPILastBroadcast(body)
 }
 
-func parseAPIStream(username, body string) (*Stream, error) {
+func parseAPIStream(username, body string, debug ...bool) (*Stream, error) {
 	var resp apiResponse
 	if err := json.Unmarshal([]byte(body), &resp); err != nil {
-		if server.Config.Debug {
+		if debugEnabled(debug) {
 			fmt.Printf("[DEBUG] API parse fallback for %s: %v\n", username, err)
 		}
 		return parseLooseAPIStream(body)
@@ -169,7 +192,7 @@ func parseAPIStream(username, body string) (*Stream, error) {
 		return nil, internal.ErrRoomPasswordRequired
 	}
 
-	if server.Config.Debug {
+	if debugEnabled(debug) {
 		fmt.Printf("[DEBUG] API response for %s: room_status=%s hls_source=%v\n", username, resp.RoomStatus, resp.HLSSource != "")
 	}
 
@@ -252,8 +275,8 @@ func parseLooseAPIStream(body string) (*Stream, error) {
 	return nil, fmt.Errorf("stream info body was not parseable")
 }
 
-func fetchStreamFromBrowserPage(ctx context.Context, username string) (*Stream, error) {
-	pageURL := fmt.Sprintf("%s%s/", server.Config.Domain, username)
+func fetchStreamFromBrowserPage(ctx context.Context, username string, cfg *entity.Config) (*Stream, error) {
+	pageURL := fmt.Sprintf("%s%s/", cfg.Domain, username)
 	body, err := internal.BrowserFetch(ctx, pageURL)
 	if err != nil {
 		return nil, fmt.Errorf("browser fetch room page: %w", err)
@@ -270,7 +293,7 @@ func fetchStreamFromBrowserPage(ctx context.Context, username string) (*Stream, 
 
 	roomStatus := extractJSONString(body, "room_status")
 	code := extractJSONString(body, "code")
-	if server.Config.Debug {
+	if cfg.Debug {
 		fmt.Printf("[DEBUG] browser page parse for %s: room_status=%q code=%q hls_source=%v\n", username, roomStatus, code, stream.HLSSource != "")
 	}
 	if code == "unauthorized" {
@@ -293,8 +316,8 @@ func fetchStreamFromBrowserPage(ctx context.Context, username string) (*Stream, 
 	return nil, fmt.Errorf("browser page did not contain stream info")
 }
 
-func fetchLastBroadcastFromBrowserPage(ctx context.Context, username string) (int64, error) {
-	pageURL := fmt.Sprintf("%s%s/", server.Config.Domain, username)
+func fetchLastBroadcastFromBrowserPage(ctx context.Context, username string, cfg *entity.Config) (int64, error) {
+	pageURL := fmt.Sprintf("%s%s/", cfg.Domain, username)
 	body, err := internal.BrowserFetch(ctx, pageURL)
 	if err != nil {
 		return 0, fmt.Errorf("browser fetch room page: %w", err)
@@ -377,7 +400,8 @@ func (s *Stream) GetPlaylist(ctx context.Context, resolution, framerate int) (*P
 	return FetchPlaylist(ctx, s.HLSSource, resolution, framerate, "", "")
 }
 
-func FetchPlaylist(ctx context.Context, hlsSource string, resolution, framerate int, cdnReferer, mouflonPDKey string) (*Playlist, error) {
+func FetchPlaylist(ctx context.Context, hlsSource string, resolution, framerate int, cdnReferer, mouflonPDKey string, config ...*entity.Config) (*Playlist, error) {
+	cfg := configForPlaylist(config)
 	if hlsSource == "" {
 		// The page loaded but the stream is not active — treat as offline.
 		return nil, internal.ErrChannelOffline
@@ -385,16 +409,16 @@ func FetchPlaylist(ctx context.Context, hlsSource string, resolution, framerate 
 
 	var client *internal.Req
 	if cdnReferer != "" {
-		client = internal.NewMediaReqWithReferer(cdnReferer)
+		client = internal.NewMediaReqWithReferer(cdnReferer, cfg)
 	} else {
-		client = internal.NewMediaReq()
+		client = internal.NewMediaReq(cfg)
 	}
 	resp, err := client.Get(ctx, hlsSource)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch HLS source: %w", err)
 	}
 
-	if server.Config.Debug {
+	if cfg.Debug {
 		fmt.Printf("[DEBUG] master playlist response for %s:\n%s\n", hlsSource, resp)
 	}
 
@@ -407,7 +431,7 @@ func FetchPlaylist(ctx context.Context, hlsSource string, resolution, framerate 
 		pkey = stripchat.ParsePKeyFromMaster(resp)
 	}
 	if pkey != "" {
-		resolvedPKey := stripchat.ResolveMediaPKey(ctx, pkey)
+		resolvedPKey := stripchat.ResolveMediaPKey(ctx, pkey, cfg)
 		if resolvedPKey != "" {
 			pkey = resolvedPKey
 		}
@@ -417,13 +441,13 @@ func FetchPlaylist(ctx context.Context, hlsSource string, resolution, framerate 
 
 		// Resolve the actual decryption key (pdkey) from the pkey.
 		if mouflonPDKey == "auto" {
-			mouflonPDKey = stripchat.ResolvePDKey(ctx, pkey)
+			mouflonPDKey = stripchat.ResolvePDKey(ctx, pkey, cfg)
 			if mouflonPDKey == "pending" {
-				if server.Config.Debug {
+				if cfg.Debug {
 					fmt.Println("[DEBUG] mouflon: candidate keys extracted; will test against first encrypted segment")
 				}
 			} else if mouflonPDKey != "" {
-				if server.Config.Debug {
+				if cfg.Debug {
 					fmt.Printf("[DEBUG] mouflon: pdkey resolved for pkey=%s (%d chars)\n", pkey, len(mouflonPDKey))
 				}
 			} else {
@@ -432,7 +456,7 @@ func FetchPlaylist(ctx context.Context, hlsSource string, resolution, framerate 
 		}
 	}
 
-	playlist, err := ParsePlaylist(resp, hlsSource, resolution, framerate)
+	playlist, err := ParsePlaylist(resp, hlsSource, resolution, framerate, cfg.Debug)
 	if err != nil {
 		return nil, err
 	}
@@ -446,14 +470,16 @@ func FetchPlaylist(ctx context.Context, hlsSource string, resolution, framerate 
 	}
 	playlist.Client = client
 	playlist.MouflonPDKey = mouflonPDKey
+	playlist.Config = cfg
+	playlist.Debug = cfg.Debug
 	return playlist, nil
 }
 
-func ParsePlaylist(resp, hlsSource string, resolution, framerate int) (*Playlist, error) {
+func ParsePlaylist(resp, hlsSource string, resolution, framerate int, debug ...bool) (*Playlist, error) {
 	normalized := normalizeM3U8(resp)
 	p, _, err := safeDecodeFrom(strings.NewReader(normalized))
 	if err != nil {
-		if server.Config.Debug {
+		if debugEnabled(debug) {
 			fmt.Printf("[DEBUG] master playlist parse failed: %v\n", err)
 			fmt.Printf("[DEBUG]   HLS source URL: %s\n", hlsSource)
 			end := len(resp)
@@ -466,7 +492,7 @@ func ParsePlaylist(resp, hlsSource string, resolution, framerate int) (*Playlist
 	}
 
 	if masterPlaylist, ok := p.(*m3u8.MasterPlaylist); ok {
-		return PickPlaylist(masterPlaylist, hlsSource, resolution, framerate)
+		return PickPlaylist(masterPlaylist, hlsSource, resolution, framerate, debug...)
 	}
 
 	if mediaPlaylist, ok := p.(*m3u8.MediaPlaylist); ok {
@@ -502,6 +528,8 @@ type Playlist struct {
 	FileExt          string        // ".ts" for legacy HLS, ".mp4" for LL-HLS fMP4
 	Client           *internal.Req // reuse the same client that fetched the master playlist
 	MouflonPDKey     string        // Stripchat MOUFLON v2 decryption key; empty for Chaturbate
+	Config           *entity.Config
+	Debug            bool
 }
 
 // VideoResolution represents a video resolution and its corresponding framerate URLs.
@@ -526,7 +554,7 @@ func resolveHLSURL(base, ref string) string {
 	return baseURL.ResolveReference(refURL).String()
 }
 
-func PickPlaylist(masterPlaylist *m3u8.MasterPlaylist, baseURL string, resolution, framerate int) (*Playlist, error) {
+func PickPlaylist(masterPlaylist *m3u8.MasterPlaylist, baseURL string, resolution, framerate int, debug ...bool) (*Playlist, error) {
 	resolutions := map[int]*VideoResolution{}
 
 	for _, v := range masterPlaylist.Variants {
@@ -600,7 +628,7 @@ func PickPlaylist(masterPlaylist *m3u8.MasterPlaylist, baseURL string, resolutio
 				break
 			}
 		}
-		if server.Config.Debug {
+		if debugEnabled(debug) {
 			if audioPlaylistURL != "" {
 				fmt.Printf("[DEBUG] LL-HLS audio rendition: %s\n", audioPlaylistURL)
 			} else {
@@ -617,6 +645,7 @@ func PickPlaylist(masterPlaylist *m3u8.MasterPlaylist, baseURL string, resolutio
 		Resolution:       finalResolution,
 		Framerate:        finalFramerate,
 		FileExt:          fileExt,
+		Debug:            debugEnabled(debug),
 	}, nil
 }
 
@@ -654,7 +683,8 @@ func safeDecodeFrom(r io.Reader) (pl m3u8.Playlist, listType m3u8.ListType, err 
 // the MOUFLON v2 algorithm (reverse -> base64-decode -> XOR SHA256(pdkey)).
 // If pdkey is "pending", the first encrypted URI is used to brute-force the
 // correct key from candidate strings extracted from the player JS.
-func decodeMouflon(resp, pdkey string) string {
+func decodeMouflon(resp, pdkey string, config ...*entity.Config) string {
+	cfg := configForPlaylist(config)
 	if !strings.Contains(resp, "#EXT-X-MOUFLON:URI:") {
 		return resp
 	}
@@ -666,7 +696,7 @@ func decodeMouflon(resp, pdkey string) string {
 			trimmed := strings.TrimRight(line, "\r")
 			if strings.HasPrefix(trimmed, "#EXT-X-MOUFLON:URI:") {
 				sampleURI := strings.TrimPrefix(trimmed, "#EXT-X-MOUFLON:URI:")
-				found := stripchat.TryFindWorkingKey(sampleURI)
+				found := stripchat.TryFindWorkingKey(sampleURI, config...)
 				if found != "" {
 					pdkey = found
 				} else {
@@ -685,9 +715,9 @@ func decodeMouflon(resp, pdkey string) string {
 		if strings.HasPrefix(trimmed, "#EXT-X-MOUFLON:URI:") {
 			uri := strings.TrimPrefix(trimmed, "#EXT-X-MOUFLON:URI:")
 			if pdkey != "" {
-				decrypted, err := stripchat.DecryptMouflonURI(uri, pdkey)
+				decrypted, err := stripchat.DecryptMouflonURI(uri, pdkey, config...)
 				if err != nil {
-					if server.Config.Debug {
+					if cfg.Debug {
 						fmt.Printf("[DEBUG] mouflon decrypt failed for URI: %v\n", err)
 					}
 				} else {
@@ -767,9 +797,9 @@ func (p *Playlist) watchVideoOnlySegments(ctx context.Context, handler WatchHand
 			<-time.After(2 * time.Second)
 			continue
 		}
-		pl, _, err := safeDecodeFrom(strings.NewReader(normalizeM3U8(decodeMouflon(resp, p.MouflonPDKey))))
+		pl, _, err := safeDecodeFrom(strings.NewReader(normalizeM3U8(decodeMouflon(resp, p.MouflonPDKey, p.Config))))
 		if err != nil {
-			if server.Config.Debug {
+			if p.Debug {
 				fmt.Printf("[DEBUG] variant playlist parse failed: %v\n", err)
 				fmt.Printf("[DEBUG]   Playlist URL: %s\n", p.PlaylistURL)
 				end := len(resp)
@@ -790,7 +820,7 @@ func (p *Playlist) watchVideoOnlySegments(ctx context.Context, handler WatchHand
 		}
 		consecutiveErrors = 0
 
-		if server.Config.Debug {
+		if p.Debug {
 			var count int
 			for _, v := range playlist.Segments {
 				if v != nil {
@@ -811,7 +841,7 @@ func (p *Playlist) watchVideoOnlySegments(ctx context.Context, handler WatchHand
 			if seq == -1 && v.SeqId > 0 {
 				seq = int(v.SeqId)
 			}
-			if server.Config.Debug && lastSeq == -1 && lastSegURI == "" {
+			if p.Debug && lastSeq == -1 && lastSegURI == "" {
 				fmt.Printf("[DEBUG] first segment URI: %s (seq=%d)\n", v.URI, seq)
 			}
 			if seq != -1 {
@@ -854,12 +884,12 @@ func (p *Playlist) watchVideoOnlySegments(ctx context.Context, handler WatchHand
 			)
 			if err != nil {
 				if errors.Is(err, internal.ErrNotFound) {
-					if server.Config.Debug {
+					if p.Debug {
 						fmt.Printf("[DEBUG] segment 404 (skipping): seq=%d %s\n", seq, resolveHLSURL(p.RootURL, v.URI))
 					}
 					continue // segment expired on CDN; move on to next
 				}
-				if server.Config.Debug {
+				if p.Debug {
 					fmt.Printf("[DEBUG] segment error (breaking inner loop): seq=%d err=%v\n", seq, err)
 				}
 				break
@@ -971,9 +1001,9 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 			<-time.After(2 * time.Second)
 			continue
 		}
-		vpl, _, err := safeDecodeFrom(strings.NewReader(normalizeM3U8(decodeMouflon(videoResp, p.MouflonPDKey))))
+		vpl, _, err := safeDecodeFrom(strings.NewReader(normalizeM3U8(decodeMouflon(videoResp, p.MouflonPDKey, p.Config))))
 		if err != nil {
-			if server.Config.Debug {
+			if p.Debug {
 				fmt.Printf("[DEBUG] muxed: video playlist parse failed: %v\n", err)
 			}
 			if consecutiveErrors++; consecutiveErrors >= 5 {
@@ -996,9 +1026,9 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 			<-time.After(2 * time.Second)
 			continue
 		}
-		apl, _, err := safeDecodeFrom(strings.NewReader(normalizeM3U8(decodeMouflon(audioResp, p.MouflonPDKey))))
+		apl, _, err := safeDecodeFrom(strings.NewReader(normalizeM3U8(decodeMouflon(audioResp, p.MouflonPDKey, p.Config))))
 		if err != nil {
-			if server.Config.Debug {
+			if p.Debug {
 				fmt.Printf("[DEBUG] muxed: audio playlist parse failed: %v\n", err)
 			}
 			if consecutiveErrors++; consecutiveErrors >= 5 {
@@ -1095,7 +1125,7 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 				continue
 			}
 			seq := internal.SegmentSeq(v.URI)
-			if server.Config.Debug && lastVideoSeq == -1 && lastVideoURI == "" {
+			if p.Debug && lastVideoSeq == -1 && lastVideoURI == "" {
 				fmt.Printf("[DEBUG] muxed: first video segment URI: %s (seq=%d)\n", v.URI, seq)
 			}
 			if seq != -1 {
@@ -1120,7 +1150,7 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 				continue
 			}
 			seq := internal.SegmentSeq(v.URI)
-			if server.Config.Debug && lastAudioSeq == -1 && lastAudioURI == "" {
+			if p.Debug && lastAudioSeq == -1 && lastAudioURI == "" {
 				fmt.Printf("[DEBUG] muxed: first audio segment URI: %s (seq=%d)\n", v.URI, seq)
 			}
 			if seq != -1 {
@@ -1140,7 +1170,7 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 			})
 		}
 
-		if server.Config.Debug {
+		if p.Debug {
 			fmt.Printf("[DEBUG] muxed: cycle video=%d audio=%d\n", len(newVideoSegs), len(newAudioSegs))
 		}
 

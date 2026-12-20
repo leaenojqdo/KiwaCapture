@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/HeapOfChaos/goondvr/entity"
-	"github.com/HeapOfChaos/goondvr/server"
 )
 
 // Req represents an HTTP client with customized settings.
@@ -58,16 +57,13 @@ func NewMediaReqWithReferer(referer string, config ...*entity.Config) *Req {
 	}
 }
 
-// runtimeConfig uses an explicitly supplied configuration when available, while
-// retaining the desktop global as a compatibility fallback for existing callers.
+// runtimeConfig returns an explicitly supplied configuration or safe defaults.
+// It never reads process-global desktop state.
 func runtimeConfig(config []*entity.Config) *entity.Config {
 	if len(config) > 0 && config[0] != nil {
 		return config[0]
 	}
-	if server.Config != nil {
-		return server.Config
-	}
-	return &entity.Config{}
+	return &entity.Config{Domain: "https://chaturbate.com/"}
 }
 
 func (h *Req) config() *entity.Config {
@@ -267,8 +263,6 @@ func DumpParseFailure(label, body string, config ...*entity.Config) {
 	debug := false
 	if len(config) > 0 && config[0] != nil {
 		debug = config[0].Debug
-	} else if server.Config != nil {
-		debug = server.Config.Debug
 	}
 	if !debug {
 		return

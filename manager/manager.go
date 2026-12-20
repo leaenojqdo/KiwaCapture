@@ -514,7 +514,7 @@ func (m *Manager) LoadConfig() error {
 	}
 
 	for i, conf := range config {
-		ch := channel.New(conf, server.Config, m)
+		ch := channel.New(conf, server.Config, m, m.ctx)
 		m.Channels.Store(entity.ChannelID(conf.Site, conf.Username), ch)
 
 		if ch.Config.IsPaused {
@@ -550,7 +550,7 @@ func (m *Manager) CreateChannel(conf *entity.ChannelConfig, shouldSave bool) err
 		return err
 	}
 
-	ch := channel.New(conf, server.Config, m)
+	ch := channel.New(conf, server.Config, m, m.ctx)
 	m.Channels.Store(channelID, ch)
 
 	go ch.Resume(0)
@@ -704,9 +704,9 @@ func (m *Manager) Shutdown() {
 	m.shutdownOnce.Do(func() {
 		m.Channels.Range(func(key, value any) bool {
 			ch := value.(*channel.Channel)
-			wasPaused := ch.Config.IsPaused
+			wasPaused := ch.IsPaused()
 			ch.Stop()
-			ch.Config.IsPaused = wasPaused
+			ch.SetPausedForPersistence(wasPaused)
 			return true
 		})
 		// Persist channel list so the web UI restores them on next start.

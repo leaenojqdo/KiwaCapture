@@ -52,7 +52,7 @@ The following should not be dependencies of the final Android engine/application
 - CLI entry point and urfave/cli flags.
 - Gin HTTP server, HTML templates, HTMX and SSE browser dashboard.
 - Remote browser-helper HTTP server.
-- Local Chromium automation, Chromium profile management and browser bootstrap.
+- Local Chromium automation, Chromium profile management and browser bootstrap. The desktop implementation is excluded from Android builds; Android exposes explicit unsupported-browser errors instead of trying to execute Chromium.
 - Docker image and Docker Compose setup.
 - Desktop-only disk reporting and desktop notification backends (replace with Android-native notification/event interfaces).
 - FFmpeg subprocess invocation as a mandatory runtime dependency.
@@ -93,19 +93,23 @@ Default user-visible destination: `Movies/KiwaCapture/`. The user must be able t
 
 `internal/browser_fetch.go` and the browser helper require desktop Chromium/remote-helper infrastructure. They must be excluded from the Android runtime. Direct HTTP platform adapters should report unsupported/challenged responses honestly; do not silently invoke a desktop browser dependency or promise that DNS changes bypass a platform/CDN HTTP 403.
 
-### 7. FFmpeg finalization can destroy the original
+### 7. Android browser boundary
+
+The desktop browser helper is now guarded by the `!android` build constraint. Android builds use a small stub that reports browser integration as unavailable; direct HTTP requests remain available. This prevents the Android engine dependency graph from compiling desktop Chromium process-management code. It does not solve platform challenges or claim to bypass access controls. The Chaturbate/Stripchat adapters still need their global configuration dependencies removed, and the Android-native WebView/HTTP strategy must be decided by the application layer.
+
+### 8. FFmpeg finalization can destroy the original
 
 The current `runFFmpegFinalizer` creates a temporary output, but when the computed final path equals the input path it removes the original before renaming the temporary output into place. If the rename fails, the original recording is lost. It also accepts a zero-length output after a nominally successful FFmpeg exit without checking it.
 
 Before Android extraction, repair finalization so it validates the output and preserves the original until replacement is safely committed. Add tests for successful replacement, missing/empty output, FFmpeg failure, and replacement failure. Android should not require an FFmpeg executable: raw/fragmented output must remain usable, and any optional remux strategy must be explicitly supported and tested on-device.
 
-### 8. Generic HTTP 403 is mislabeled as a private stream
+### 9. Generic HTTP 403 is mislabeled as a private stream
 
 Both `Req.GetBytes` and `Req.DoRequest` currently convert every HTTP 403 into `ErrPrivateStream`. A CDN or API denial does not prove that a room is private. This creates false status messages and obscures real platform/network failures.
 
 Introduce a distinct access-denied/HTTP-status error. Only platform response data that positively identifies a private/hidden/password-protected state should map to those domain errors. Add tests for private-room payloads, generic 403, CDN 403, Cloudflare challenge and 404. A 403 fix must not be described as a way to bypass platform restrictions.
 
-### 9. Concurrency/state safety needs tests
+### 10. Concurrency/state safety needs tests
 
 Several channel fields are read and written outside one consistent lock (for example online state, viewers, room metadata, stream timestamp and configuration flags). A race-oriented pass is required before running multiple monitors in a long-lived Android service. Add tests for pause/resume/stop races, monitor restart, stale segment callbacks, simultaneous finalization, and event delivery after close.
 
@@ -181,7 +185,7 @@ Gomobile is a proof-of-concept decision, not a guaranteed solution. Keep the fac
 - [ ] Duration splitting, including a 20-minute setting, produces distinct closed segments with monotonic sequence numbers.
 - [ ] Completed files are distinguishable from active and incomplete files.
 - [ ] Tests include cancellation, retry/backoff, concurrent channels, race detection and shutdown.
-- [ ] gomobile AAR build succeeds for ARM64 and the bridge can be exercised from Kotlin.
+- [x] gomobile ARM64 AAR build succeeds in CI; Kotlin/device integration remains outstanding.
 - [ ] A physical Android 11+ device smoke test confirms start, record, stop, export, process recovery and bounded resource use.
 
 ## Repository workflow
@@ -195,3 +199,57 @@ All refactoring is to happen on an isolated feature branch and be reviewed throu
 - Upstream GoondVR PR #32 (`Community modifications`) contains an Android app, but it is a **remote controller for a GoondVR process running on a PC**, using a network pairing link and PC-side API. It is not a local Android recording engine and does not solve gomobile/SAF/background recording. It also includes a different product scope (Tailscale/PC management, presence detection and image-detection additions). Do not import it wholesale. Review individual crash-safety or test ideas only after comparing them against this local-recorder architecture.
 - The existing source's release workflow and desktop-only packaging must be replaced only after the engine/application build path is proven. Keep license/attribution and do not silently retain Docker/desktop release steps in an Android-only release.
 
+
+
+## Implementation checkpoint (2026-12-20)
+
+A first implementation pass now exists on the isolated branch `refactor/android-engine-core-v2`. This is source preparation, not a verified Android release.
+
+Implemented in source (not yet executed in CI at the time of this note):
+
+- Added an `engine` package with a deliberately small exported API: `NewEngine(configJSON)`, `Start`, `AddChannel`, `UpdateChannel`, `SetChannelEnabled`, `StartRecording`, `StopRecording`, `RemoveChannel`, `GetSnapshotJSON`, `DrainEventsJSON`, `GetCompletedFilesJSON`, `DeleteCompletedFile`, and `Close`.
+- The public facade uses JSON strings, booleans, and errors only. Its event/snapshot structs and the host adapter are unexported, so the binder does not need to expose channel internals or view-oriented structs.
+- Engine config requires an absolute private `recording_root`. Channel output patterns are generated beneath that root; the engine defaults to 720p/30fps and a 20-minute segment duration when the channel request omits the duration. An explicit `max_duration: 0` disables time-based splitting.
+- Completed recordings are moved into the private `completed/` staging directory by the existing channel finalizer. The facade lists closed files and accepts deletion by basename only; Android must copy to MediaStore/SAF and verify the destination before requesting deletion.
+- Channel monitoring is bound to an engine-owned context. Permanent stop is distinguished from pause, and queued resume requests cannot restart a permanently stopped channel.
+- Channel metadata snapshots now use a dedicated state lock; finalization state is included in the JSON snapshot.
+- Desktop Chromium/browser-helper code is excluded from Android builds using build constraints. Android stubs keep direct HTTP available and report browser-dependent calls as unavailable.
+- FFmpeg subprocess code is excluded from Android builds. Android finalization mode is forced to `none`; raw/fragmented recording output remains the supported path until an Android-native finalizer is separately tested.
+- Chaturbate and Stripchat configuration is now passed through the request/config objects instead of `server.Config`. The HTTP client no longer reads `server.Config` at all.
+- HTTP cookie/user-agent settings are passed into the request client; TLS verification remains enabled by the Go transport defaults.
+
+Known remaining gaps before calling the engine complete:
+
+- The MOUFLON key/player cache is still package-global. The first facade assumes one engine instance per process; this state should be moved into an engine-owned adapter before supporting multiple independent engines.
+- Channel state has only had a first synchronization pass. Race testing is still required for pause/resume, monitor restart, metadata updates, segment writes, and finalization.
+- The current channel writer still uses ordinary filesystem paths. Android must provide an app-private staging root; no SAF URI is passed into Go.
+- Recovery of partial recordings after process death, active-file recovery policy, and explicit incomplete-file reporting are not implemented yet.
+- The facade's completed-file handoff reports name/size/modified time; the Android layer must hash/verify its copied destination before calling `DeleteCompletedFile`.
+- Chaturbate/Stripchat adapters still need representative HTTP/JSON/HLS fixtures and regression tests, including challenged/denied responses. No bypass behavior is promised.
+- HLS/LL-HLS muxing has not been exhaustively regression-tested.
+- CI validation passed on 2026-12-20 (run 50588800359): `go test ./...`, `go test -race ./engine ./channel ./chaturbate ./stripchat ./internal`, Android ARM64 cross-compilation, Android dependency-graph isolation, gomobile initialization, and ARM64 AAR binding/artifact upload. No physical-device test or APK build has been performed.
+- The Android app, Gradle project, foreground service, notifications, Android Keystore integration, MediaStore/SAF exporter, and GitHub APK release workflow do not exist yet.
+
+The next validation is integration of this AAR into the native Android application, followed by a physical-device test of monitoring, segment finalization, process-death recovery, MediaStore/SAF export, and foreground-service behavior.
+
+
+## Recovery and stop/export guarantees
+
+- The engine now enforces one live instance per process because the upstream MOUFLON key/player cache remains package-global. Cache state is reset when the engine is created and closed.
+- On engine creation, regular files left directly in the private staging root are moved into a dedicated `recovery/` directory. They are never silently promoted to completed recordings or deleted. The app can list them, offer export/discard, and remove them only after explicit action.
+- Completed and recovered file listings include byte size and nanosecond modification time. Delete methods require the exact listed metadata as well as a basename, and refuse path traversal, symlinks, non-regular files, or files changed since listing.
+- `StopRecording`/disable now waits for the monitor and segment finalization to finish before returning. This gives the Android exporter a stable completed-file list after the call returns. Queued resume requests are invalidated by Pause/Stop.
+- The engine's Android AAR proof-of-concept has now been generated successfully by CI for ARM64. The AAR is a build artifact, not yet an app APK and not a physical-device test.
+
+
+## CI validation record
+
+Successful workflow: [Engine CI run 50588800359](https://github.com/leaenojqdo/KiwaCapture/actions/runs/50588800359).
+
+- `go test ./...`: passed.
+- `go test -race ./engine ./channel ./chaturbate ./stripchat ./internal`: passed.
+- `GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build ./engine`: passed.
+- Android dependency graph contains no desktop server, manager, router, notifier, Gin, or CLI packages.
+- `gomobile init` and `gomobile bind -target=android/arm64`: passed.
+- AAR artifact: `KiwaCaptureEngine-ARM64-AAR`, 6,598,163 bytes. The artifact is retained by GitHub Actions until 2027-03-20.
+- This is an engine-library proof, not an APK, emulator run, or physical-device validation.
