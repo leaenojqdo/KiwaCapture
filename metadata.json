@@ -1,0 +1,6 @@
+{
+  "name": "KiwaCapture",
+  "description": "Grabador y monitor nativo de Android para transmisiones de Chaturbate y Stripchat con motor Go gomobile, servicio en segundo plano, recuperación de segmentos y exportación verificada MediaStore/SAF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

@@ -1,0 +1,122 @@
+package io.github.leaenojqdo.kiwacapture
+
+import io.github.leaenojqdo.kiwacapture.domain.model.ChannelConfig
+import io.github.leaenojqdo.kiwacapture.domain.model.ChannelIdentity
+import io.github.leaenojqdo.kiwacapture.domain.model.ChannelVisualStatus
+import io.github.leaenojqdo.kiwacapture.domain.model.SupportedSite
+import io.github.leaenojqdo.kiwacapture.engine.EngineInitConfig
+import io.github.leaenojqdo.kiwacapture.engine.EngineJsonCodec
+import io.github.leaenojqdo.kiwacapture.security.LogRedactor
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class EngineJsonCodecTest {
+
+    @Test
+    fun `channel sanitization and id match Go engine format`() {
+        assertEquals("demouser_-1", ChannelIdentity.sanitizeUsername("demo user@!#_-1"))
+        assertEquals("chaturbate__demouser", ChannelIdentity.buildId(SupportedSite.CHATURBATE, "demo user!"))
+        assertEquals("stripchat__model99", ChannelIdentity.buildId(SupportedSite.STRIPCHAT, "model99"))
+    }
+
+    @Test
+    fun `channel validation rejects invalid site, empty username, negative duration, and duplicates`() {
+        assertNotNull(
+            ChannelIdentity.validateChannelInput("unknown", "alice", 720, 30, 20, 0)
+        )
+        assertNotNull(
+            ChannelIdentity.validateChannelInput("chaturbate", "!!!", 720, 30, 20, 0)
+        )
+        assertNotNull(
+            ChannelIdentity.validateChannelInput("chaturbate", "alice", 720, 30, -1, 0)
+        )
+        assertNotNull(
+            ChannelIdentity.validateChannelInput(
+                "chaturbate", "alice", 720, 30, 20, 0,
+                existingIds = setOf("chaturbate__alice")
+            )
+        )
+        assertNull(
+            ChannelIdentity.validateChannelInput("stripchat", "alice_2", 1080, 60, 0, 500)
+        )
+    }
+
+    @Test
+    fun `encode and decode preserve exact nanosecond timestamps and explicit zero duration`() {
+        val initJson = EngineJsonCodec.encodeEngineConfig(
+            EngineInitConfig(
+                recordingRoot = "/data/user/0/io.github.leaenojqdo.kiwacapture/files/kiwacapture/staging",
+                intervalMinutes = 2,
+                framerate = 60,
+                resolution = 1080,
+                cookies = "cf_clearance=secret123"
+            )
+        )
+        assertTrue(initJson.contains(""""recording_root":"""))
+        assertTrue(initJson.contains(""""interval":2"""))
+
+        val chJson = EngineJsonCodec.encodeChannelConfig(
+            ChannelConfig(
+                id = "chaturbate__demo",
+                site = SupportedSite.CHATURBATE,
+                username = "demo",
+                enabled = true,
+                resolution = 720,
+                framerate = 30,
+                maxDurationMinutes = 0,
+                maxFilesizeMb = 0,
+                createdAtEpochSec = 1700000000L
+            )
+        )
+        assertTrue(chJson.contains(""""max_duration":0"""))
+        assertTrue(chJson.contains(""""is_paused":false"""))
+
+        val exactNanos = 1734567890123456789L
+        val filesJson = """{"version":1,"files":[{"name":"demo_2026-01-01_00-00-00.ts","size":4096,"modified_at":$exactNanos}]}"""
+        val decoded = EngineJsonCodec.decodeStagedFiles(filesJson, isRecovery = false)
+        assertEquals(1, decoded.version)
+        assertEquals(1, decoded.files.size)
+        assertEquals(4096L, decoded.files[0].sizeBytes)
+        assertEquals(exactNanos, decoded.files[0].modifiedAtNanos)
+    }
+
+    @Test
+    fun `snapshot distinguishes finalizing, paused, monitoring, and recording`() {
+        val snap = EngineJsonCodec.decodeSnapshot(
+            """
+            {
+              "version": 1,
+              "channels": [
+                {"id":"chaturbate__a","site":"chaturbate","username":"a","status":"recording","online":true,"paused":false,"finalizing":false},
+                {"id":"chaturbate__b","site":"chaturbate","username":"b","status":"finalizing","online":true,"paused":false,"finalizing":true},
+                {"id":"stripchat__c","site":"stripchat","username":"c","status":"paused","online":false,"paused":true,"finalizing":false},
+                {"id":"stripchat__d","site":"stripchat","username":"d","status":"offline","online":false,"paused":false,"finalizing":false}
+              ]
+            }
+            """.trimIndent()
+        )
+        val byId = snap.channels.associateBy { it.id }
+        assertEquals(ChannelVisualStatus.RECORDING, byId["chaturbate__a"]?.status)
+        assertEquals(ChannelVisualStatus.FINALIZING, byId["chaturbate__b"]?.status)
+        assertEquals(ChannelVisualStatus.PAUSED, byId["stripchat__c"]?.status)
+        assertEquals(ChannelVisualStatus.MONITORING, byId["stripchat__d"]?.status)
+    }
+
+    @Test
+    fun `log redactor removes cookies, tokens, pd keys, and exact runtime secrets`() {
+        val line = "GET failed Cookie: session=abc; cf_clearance=xyz987 stripchat_pd_key=my_super_key rawsecretvalue"
+        val redacted = LogRedactor.redact(line, activeSecrets = listOf("rawsecretvalue"))
+        assertTrue(!redacted.contains("xyz987"))
+        assertTrue(!redacted.contains("my_super_key"))
+        assertTrue(!redacted.contains("rawsecretvalue"))
+        assertTrue(redacted.contains("[REDACTADO]"))
+    }
+}

@@ -1,0 +1,268 @@
+package io.github.leaenojqdo.kiwacapture.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import io.github.leaenojqdo.kiwacapture.KiwaCaptureApp
+import io.github.leaenojqdo.kiwacapture.data.local.RecordingRecordEntity
+import io.github.leaenojqdo.kiwacapture.data.repository.AppSettings
+import io.github.leaenojqdo.kiwacapture.domain.model.ChannelConfig
+import io.github.leaenojqdo.kiwacapture.domain.model.ChannelIdentity
+import io.github.leaenojqdo.kiwacapture.domain.model.StagedFileEntry
+import io.github.leaenojqdo.kiwacapture.domain.model.SupportedSite
+import io.github.leaenojqdo.kiwacapture.security.EngineSecrets
+import io.github.leaenojqdo.kiwacapture.service.BatteryOptimizationHelper
+import io.github.leaenojqdo.kiwacapture.service.EngineCoordinatorSnapshot
+import io.github.leaenojqdo.kiwacapture.service.RecordingForegroundService
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class SecretsStatusUi(
+    val hasCookies: Boolean = false,
+    val hasStripchatPdKey: Boolean = false
+)
+
+data class KiwaUiState(
+    val channels: List<ChannelConfig> = emptyList(),
+    val recordings: List<RecordingRecordEntity> = emptyList(),
+    val recoveryHistory: List<RecordingRecordEntity> = emptyList(),
+    val settings: AppSettings = AppSettings(),
+    val coordinator: EngineCoordinatorSnapshot = EngineCoordinatorSnapshot(),
+    val secretsStatus: SecretsStatusUi = SecretsStatusUi(),
+    val batteryUnrestricted: Boolean = false
+)
+
+class KiwaCaptureViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as KiwaCaptureApp
+    private val coordinator = app.engineCoordinator
+    private val channelRepo = app.channelRepository
+    private val historyRepo = app.recordingHistoryRepository
+    private val settingsRepo = app.settingsRepository
+    private val secretStore = app.secretStore
+
+    private val _secretsStatus = MutableStateFlow(
+        SecretsStatusUi(
+            hasCookies = secretStore.hasCookies(),
+            hasStripchatPdKey = secretStore.hasStripchatPdKey()
+        )
+    )
+    private val _batteryUnrestricted = MutableStateFlow(
+        BatteryOptimizationHelper.isIgnoringOptimizations(application)
+    )
+    private val _snackbarMessage = MutableStateFlow<String?>(null)
+    val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+
+    val uiState: StateFlow<KiwaUiState> = combine(
+        combine(
+            channelRepo.channelsFlow,
+            historyRepo.completedRecordsFlow,
+            historyRepo.recoveryRecordsFlow
+        ) { ch, rec, rcv -> Triple(ch, rec, rcv) },
+        settingsRepo.settingsFlow,
+        coordinator.state,
+        _secretsStatus,
+        _batteryUnrestricted
+    ) { (channels, recordings, recoveryHistory), settings, coordSnap, secrets, batteryOk ->
+        KiwaUiState(
+            channels = channels,
+            recordings = recordings,
+            recoveryHistory = recoveryHistory,
+            settings = settings,
+            coordinator = coordSnap,
+            secretsStatus = secrets,
+            batteryUnrestricted = batteryOk
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = KiwaUiState(
+            batteryUnrestricted = BatteryOptimizationHelper.isIgnoringOptimizations(application)
+        )
+    )
+
+    fun startService() {
+        val result = RecordingForegroundService.startService(app)
+        if (result.isFailure) {
+            _snackbarMessage.value = "No se pudo iniciar el servicio: ${result.exceptionOrNull()?.message}"
+        }
+    }
+
+    fun stopService() {
+        RecordingForegroundService.stopService(app)
+    }
+
+    fun refreshBatteryStatus() {
+        _batteryUnrestricted.value = BatteryOptimizationHelper.isIgnoringOptimizations(app)
+    }
+
+    fun refreshStaging() {
+        viewModelScope.launch {
+            coordinator.refreshStagingNow()
+        }
+    }
+
+    fun addChannel(
+        site: SupportedSite,
+        username: String,
+        resolution: Int,
+        framerate: Int,
+        maxDurationMinutes: Int,
+        maxFilesizeMb: Int,
+        enabled: Boolean,
+        onResult: (String?) -> Unit
+    ) {
+        viewModelScope.launch {
+            val config = ChannelConfig(
+                id = ChannelIdentity.buildId(site, username),
+                site = site,
+                username = username.trim(),
+                enabled = enabled,
+                resolution = resolution,
+                framerate = framerate,
+                maxDurationMinutes = maxDurationMinutes,
+                maxFilesizeMb = maxFilesizeMb,
+                createdAtEpochSec = System.currentTimeMillis() / 1000L
+            )
+            coordinator.addChannel(config).fold(
+                onSuccess = {
+                    _snackbarMessage.value = "Canal añadido: ${config.id}"
+                    onResult(null)
+                },
+                onFailure = { onResult(it.message ?: "Error añadiendo canal") }
+            )
+        }
+    }
+
+    fun updateChannel(
+        existing: ChannelConfig,
+        resolution: Int,
+        framerate: Int,
+        maxDurationMinutes: Int,
+        maxFilesizeMb: Int,
+        onResult: (String?) -> Unit
+    ) {
+        viewModelScope.launch {
+            val updated = existing.copy(
+                resolution = resolution,
+                framerate = framerate,
+                maxDurationMinutes = maxDurationMinutes,
+                maxFilesizeMb = maxFilesizeMb
+            )
+            coordinator.updateChannel(updated).fold(
+                onSuccess = {
+                    _snackbarMessage.value = "Canal actualizado: ${updated.id}"
+                    onResult(null)
+                },
+                onFailure = { onResult(it.message ?: "Error actualizando canal") }
+            )
+        }
+    }
+
+    fun setChannelEnabled(channelId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            coordinator.setChannelEnabled(channelId, enabled).onFailure {
+                _snackbarMessage.value = it.message ?: "No se pudo cambiar el estado del canal."
+            }
+        }
+    }
+
+    fun removeChannel(channelId: String) {
+        viewModelScope.launch {
+            coordinator.removeChannel(channelId).fold(
+                onSuccess = { _snackbarMessage.value = "Canal eliminado: $channelId" },
+                onFailure = { _snackbarMessage.value = it.message ?: "Error eliminando canal" }
+            )
+        }
+    }
+
+    fun exportStagedFile(entry: StagedFileEntry) {
+        viewModelScope.launch {
+            coordinator.exportStagedFile(entry).fold(
+                onSuccess = { _snackbarMessage.value = "Exportado y verificado: ${entry.name}" },
+                onFailure = { _snackbarMessage.value = "Error al exportar (origen conservado): ${it.message}" }
+            )
+        }
+    }
+
+    fun exportAllPendingCompleted() {
+        viewModelScope.launch {
+            val pending = uiState.value.coordinator.completedStagedFiles
+            for (file in pending) {
+                coordinator.exportStagedFile(file)
+            }
+            if (pending.isNotEmpty()) {
+                _snackbarMessage.value = "Procesando exportación de ${pending.size} archivo(s)…"
+            }
+        }
+    }
+
+    fun discardRecoveryFile(entry: StagedFileEntry) {
+        viewModelScope.launch {
+            coordinator.discardRecoveryFile(entry).fold(
+                onSuccess = { _snackbarMessage.value = "Archivo recuperado descartado." },
+                onFailure = { _snackbarMessage.value = it.message ?: "Error descartando archivo." }
+            )
+        }
+    }
+
+    fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        viewModelScope.launch {
+            settingsRepo.update(transform)
+        }
+    }
+
+    fun saveSafFolder(uri: Uri, label: String) {
+        viewModelScope.launch {
+            settingsRepo.update {
+                it.copy(
+                    customSafTreeUri = uri.toString(),
+                    customSafTreeLabel = label
+                )
+            }
+            _snackbarMessage.value = "Carpeta personalizada guardada: $label"
+        }
+    }
+
+    fun resetToDefaultFolder() {
+        viewModelScope.launch {
+            settingsRepo.update {
+                it.copy(customSafTreeUri = "", customSafTreeLabel = "")
+            }
+            _snackbarMessage.value = "Destino restablecido a Movies/KiwaCapture."
+        }
+    }
+
+    fun saveSecrets(cookies: String, stripchatPdKey: String) {
+        secretStore.saveSecrets(
+            EngineSecrets(
+                cookies = cookies.trim(),
+                stripchatPdKey = stripchatPdKey.trim()
+            )
+        )
+        _secretsStatus.value = SecretsStatusUi(
+            hasCookies = secretStore.hasCookies(),
+            hasStripchatPdKey = secretStore.hasStripchatPdKey()
+        )
+        _snackbarMessage.value = "Credenciales cifradas guardadas con Android Keystore."
+    }
+
+    fun clearSecrets() {
+        secretStore.clearSecrets()
+        _secretsStatus.value = SecretsStatusUi(false, false)
+        _snackbarMessage.value = "Credenciales cifradas eliminadas."
+    }
+
+    fun clearLogs() {
+        coordinator.clearLogs()
+    }
+
+    fun consumeSnackbar() {
+        _snackbarMessage.value = null
+    }
+}

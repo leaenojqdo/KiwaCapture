@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">KiwaCapture</string>
+    <string name="app_subtitle">Monitor y grabador nativo ARM64</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Inicio</string>
+    <string name="nav_channels">Canales</string>
+    <string name="nav_recordings">Grabaciones</string>
+    <string name="nav_recovery">Recuperación</string>
+    <string name="nav_activity">Actividad</string>
+    <string name="nav_settings">Ajustes</string>
+
+    <!-- Engine statuses -->
+    <string name="engine_stopped">Motor detenido</string>
+    <string name="engine_starting">Iniciando motor…</string>
+    <string name="engine_running">Motor activo</string>
+    <string name="engine_stopping">Finalizando segmentos…</string>
+    <string name="engine_unavailable">Motor AAR no incluido</string>
+    <string name="engine_error">Error del motor</string>
+    <string name="engine_start_action">Iniciar servicio</string>
+    <string name="engine_stop_action">Detener servicio</string>
+    <string name="engine_aar_missing_hint">Esta compilación no incluye app/libs/KiwaCaptureEngine.aar. Descarga KiwaCaptureEngine-ARM64-AAR desde GitHub Actions o compila con android-release.yml para activar la grabación real.</string>
+
+    <!-- Channel statuses -->
+    <string name="status_offline">Desconectado</string>
+    <string name="status_monitoring">Monitorizando</string>
+    <string name="status_recording">Grabando</string>
+    <string name="status_paused">Pausado</string>
+    <string name="status_finalizing">Finalizando segmento</string>
+    <string name="status_recovered">Recuperado</string>
+    <string name="status_error">Error de conexión</string>
+
+    <!-- Notifications -->
+    <string name="notif_channel_name">Servicio de grabación</string>
+    <string name="notif_channel_desc">Mantiene visible el estado activo de monitorización y grabación de KiwaCapture.</string>
+    <string name="notif_title_active">KiwaCapture está activo</string>
+    <string name="notif_title_stopping">Finalizando grabaciones…</string>
+    <string name="notif_body_summary">%1$d monitorizados · %2$d grabando</string>
+    <string name="notif_action_stop">Detener</string>
+    <string name="notif_alerts_channel_name">Alertas de estado</string>
+    <string name="notif_alerts_channel_desc">Avisos de inicio de transmisión, recuperación o errores de exportación.</string>
+
+    <!-- Storage & Export -->
+    <string name="storage_default_label">Movies/KiwaCapture (MediaStore)</string>
+    <string name="export_status_pending">Pendiente</string>
+    <string name="export_status_exporting">Exportando…</string>
+    <string name="export_status_verified">Verificado</string>
+    <string name="export_status_failed">Error (origen conservado)</string>
+    <string name="export_status_discarded">Descartado</string>
+
+    <!-- Dialogs & Actions -->
+    <string name="action_add_channel">Añadir canal</string>
+    <string name="action_edit">Editar</string>
+    <string name="action_delete">Eliminar</string>
+    <string name="action_enable">Habilitar</string>
+    <string name="action_pause">Pausar</string>
+    <string name="action_resume">Reanudar</string>
+    <string name="action_stop">Detener</string>
+    <string name="action_export">Exportar</string>
+    <string name="action_export_all">Exportar pendientes</string>
+    <string name="action_discard">Descartar</string>
+    <string name="action_open">Abrir</string>
+    <string name="action_share">Compartir</string>
+    <string name="action_cancel">Cancelar</string>
+    <string name="action_save">Guardar</string>
+    <string name="action_clear">Limpiar</string>
+    <string name="action_refresh">Actualizar</string>
+
+    <!-- Battery & Privacy -->
+    <string name="battery_unrestricted">Sin restricciones</string>
+    <string name="battery_optimized">Optimización activa</string>
+    <string name="battery_explanation">Permitir uso sin restricciones de batería mejora la estabilidad en segundo plano, pero no elimina los límites de servicios foreground ni las detenciones manuales de Android.</string>
+    <string name="privacy_notice">Sin telemetría, publicidad ni servidores externos. Cookies y claves se cifran con Android Keystore y nunca se escriben en logs ni snapshots. La verificación TLS permanece siempre activa.</string>
+    <string name="http_403_note">Un error HTTP 403 indica acceso denegado por servidor o CDN; no demuestra por sí solo que la sala sea privada.</string>
+
+    <!-- Accessibility -->
+    <string name="cd_app_logo">Icono de KiwaCapture</string>
+    <string name="cd_channel_thumbnail">Miniatura de %1$s</string>
+    <string name="cd_site_badge">Plataforma %1$s</string>
+    <string name="cd_engine_toggle">Control del servicio de grabación</string>
+    <string name="cd_filter_logs">Filtrar nivel de actividad</string>
+</resources>
