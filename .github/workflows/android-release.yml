@@ -92,7 +92,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Run Android Robolectric unit tests
-        run: gradle :app:testDebugUnitTest
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
 
       - name: Build unsigned Release ARM64 APK
         env:
@@ -102,7 +102,7 @@ jobs:
         run: |
           # No signing secrets or debug keystore are passed to assembleRelease.
           # app/build.gradle.kts omits signingConfig when KIWA_KEYSTORE_* env vars are absent.
-          gradle :app:assembleRelease
+          ./gradlew :app:assembleRelease --no-daemon
           UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
           if [[ ! -f "$UNSIGNED_APK" ]]; then
             echo "ERROR: Expected unsigned APK not found at $UNSIGNED_APK"
