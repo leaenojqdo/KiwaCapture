@@ -2,7 +2,6 @@ package internal
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"io"
 	"net/http"
@@ -61,9 +60,8 @@ func CreateTransport() *http.Transport {
 	defaultTransport := http.DefaultTransport.(*http.Transport)
 
 	newTransport := defaultTransport.Clone()
-	newTransport.TLSClientConfig = &tls.Config{
-		InsecureSkipVerify: true,
-	}
+	// Keep the cloned transport's default TLS configuration. Go verifies
+	// certificates and hostnames unless verification is explicitly disabled.
 	return newTransport
 }
 
