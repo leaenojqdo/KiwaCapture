@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/HeapOfChaos/goondvr/chaturbate"
-	"github.com/HeapOfChaos/goondvr/server"
 )
 
 // Pattern holds the date/time and sequence information for the filename pattern
@@ -178,25 +177,25 @@ func recordingDirFromPattern(pattern string) string {
 }
 
 func completedDirForChannel(ch *Channel) string {
-	if server.Config.CompletedDir != "" {
-		return server.Config.CompletedDir
+	if ch.GlobalConfig.CompletedDir != "" {
+		return ch.GlobalConfig.CompletedDir
 	}
 	return filepath.Join(recordingDirFromPattern(ch.Config.Pattern), "completed")
 }
 
-func finalOutputExt(filename string) string {
-	if server.Config.FFmpegContainer == "mkv" {
+func finalOutputExt(ch *Channel, filename string) string {
+	if ch.GlobalConfig.FFmpegContainer == "mkv" {
 		return ".mkv"
 	}
-	if server.Config.FinalizeMode == "none" {
+	if ch.GlobalConfig.FinalizeMode == "none" {
 		return filepath.Ext(filename)
 	}
 	return ".mp4"
 }
 
-func finalOutputPath(filename string) string {
+func finalOutputPath(ch *Channel, filename string) string {
 	base := strings.TrimSuffix(filename, filepath.Ext(filename))
-	return base + finalOutputExt(filename)
+	return base + finalOutputExt(ch, filename)
 }
 
 // ScanTotalDiskUsage calculates the total bytes of all recordings for this channel
@@ -278,7 +277,7 @@ func (ch *Channel) finalizeRecording(filename string) {
 	defer ch.finishFinalization()
 
 	finalPath := filename
-	if server.Config.FinalizeMode == "none" {
+	if ch.GlobalConfig.FinalizeMode == "none" {
 		if strings.HasSuffix(filename, ".mp4") {
 			if err := chaturbate.BuildSeekIndex(filename); err != nil {
 				log.Printf("WARN  seek index %s: %v", filename, err)
@@ -287,7 +286,7 @@ func (ch *Channel) finalizeRecording(filename string) {
 	} else {
 		processedPath, err := ch.runFFmpegFinalizer(filename)
 		if err != nil {
-			ch.Error("ffmpeg %s failed for `%s`: %s", server.Config.FinalizeMode, filename, err.Error())
+			ch.Error("ffmpeg %s failed for `%s`: %s", ch.GlobalConfig.FinalizeMode, filename, err.Error())
 			ch.Info("keeping original recording because finalization failed")
 		} else {
 			if processedPath != filename {
@@ -385,26 +384,26 @@ func (ch *Channel) runFFmpegFinalizer(filename string) (string, error) {
 		return "", fmt.Errorf("ffmpeg not found in PATH")
 	}
 
-	outExt := finalOutputExt(filename)
-	finalPath := finalOutputPath(filename)
+	outExt := finalOutputExt(ch, filename)
+	finalPath := finalOutputPath(ch, filename)
 	tempOutput := strings.TrimSuffix(filename, filepath.Ext(filename)) + ".finalizing" + outExt
 	_ = os.Remove(tempOutput)
 
 	args := []string{"-nostdin", "-y", "-i", filename}
-	switch server.Config.FinalizeMode {
+	switch ch.GlobalConfig.FinalizeMode {
 	case "remux":
 		args = append(args, "-c", "copy")
 		if outExt == ".mp4" {
 			args = append(args, "-movflags", "+faststart")
 		}
 	case "transcode":
-		encoder := strings.TrimSpace(server.Config.FFmpegEncoder)
+		encoder := strings.TrimSpace(ch.GlobalConfig.FFmpegEncoder)
 		if encoder == "" {
 			encoder = "libx264"
 		}
 		args = append(args, "-c:v", encoder)
-		args = append(args, qualityArgsForEncoder(encoder, server.Config.FFmpegQuality)...)
-		if preset := strings.TrimSpace(server.Config.FFmpegPreset); preset != "" {
+		args = append(args, qualityArgsForEncoder(encoder, ch.GlobalConfig.FFmpegQuality)...)
+		if preset := strings.TrimSpace(ch.GlobalConfig.FFmpegPreset); preset != "" {
 			args = append(args, "-preset", preset)
 		}
 		args = append(args, "-c:a", "copy")
@@ -412,11 +411,11 @@ func (ch *Channel) runFFmpegFinalizer(filename string) (string, error) {
 			args = append(args, "-movflags", "+faststart")
 		}
 	default:
-		return "", fmt.Errorf("unsupported finalization mode %q", server.Config.FinalizeMode)
+		return "", fmt.Errorf("unsupported finalization mode %q", ch.GlobalConfig.FinalizeMode)
 	}
 	args = append(args, tempOutput)
 
-	ch.Info("running ffmpeg %s for `%s`", server.Config.FinalizeMode, filepath.Base(filename))
+	ch.Info("running ffmpeg %s for `%s`", ch.GlobalConfig.FinalizeMode, filepath.Base(filename))
 	cmd := exec.Command("ffmpeg", args...)
 	outputBytes, err := cmd.CombinedOutput()
 	if err != nil {

@@ -512,7 +512,7 @@ func (m *Manager) LoadConfig() error {
 	}
 
 	for i, conf := range config {
-		ch := channel.New(conf)
+		ch := channel.New(conf, server.Config, m)
 		m.Channels.Store(entity.ChannelID(conf.Site, conf.Username), ch)
 
 		if ch.Config.IsPaused {
@@ -548,7 +548,7 @@ func (m *Manager) CreateChannel(conf *entity.ChannelConfig, shouldSave bool) err
 		return err
 	}
 
-	ch := channel.New(conf)
+	ch := channel.New(conf, server.Config, m)
 	m.Channels.Store(channelID, ch)
 
 	go ch.Resume(0)
