@@ -36,7 +36,7 @@ func (ch *Channel) Monitor(runID uint64) {
 	}
 
 	s := resolveSite(ch.Config.Site)
-	req := internal.NewReq(ch.GlobalConfig)
+	req := internal.NewServiceReq(ch.Config.Site, ch.GlobalConfig)
 	ch.Info("starting to record `%s`", ch.Config.Username)
 
 	// Seed total disk usage in the background so the UI shows it immediately.
@@ -71,17 +71,29 @@ func (ch *Channel) Monitor(runID uint64) {
 			return ch.RecordStream(ctx, runID, s, req)
 		}
 		// isExpectedOffline returns true for errors where the full interval delay is appropriate.
-		// Transient errors (502, decode errors, network hiccups) should retry quickly.
+		// Transient errors (5xx, 429, decode errors, network hiccups) use bounded progressive backoff.
 		isExpectedOffline := func(err error) bool {
 			return errors.Is(err, internal.ErrChannelOffline) ||
 				errors.Is(err, internal.ErrPrivateStream) ||
+				errors.Is(err, internal.ErrGroupShow) ||
 				errors.Is(err, internal.ErrHiddenStream) ||
 				errors.Is(err, internal.ErrAgeVerification) ||
 				errors.Is(err, internal.ErrCloudflareBlocked) ||
 				errors.Is(err, internal.ErrRoomPasswordRequired) ||
-				errors.Is(err, internal.ErrHTTPForbidden)
+				errors.Is(err, internal.ErrHTTPForbidden) ||
+				errors.Is(err, internal.ErrHTTPUnauthorized)
 		}
-		onRetry := func(_ uint, err error) {
+		transientBackoff := func(attempt uint) time.Duration {
+			delay := 10 * time.Second
+			for i := uint(0); i < attempt && delay < 120*time.Second; i++ {
+				delay *= 2
+			}
+			if delay > 120*time.Second {
+				delay = 120 * time.Second
+			}
+			return delay
+		}
+		onRetry := func(attempt uint, err error) {
 			ch.UpdateOnlineStatus(false)
 
 			// Reset CF block count whenever a non-CF response is received.
@@ -91,10 +103,13 @@ func (ch *Channel) Monitor(runID uint64) {
 				ch.host.ResetNotificationCooldown(fmt.Sprintf("cf_channel:%s", ch.Config.Username))
 			}
 
+			nextDelay := transientBackoff(attempt)
 			if errors.Is(err, internal.ErrChannelOffline) {
 				ch.Info("channel is offline, try again in %d min(s)", ch.GlobalConfig.Interval)
 			} else if errors.Is(err, internal.ErrPrivateStream) {
 				ch.Info("channel is in a private show, try again in %d min(s)", ch.GlobalConfig.Interval)
+			} else if errors.Is(err, internal.ErrGroupShow) {
+				ch.Info("channel is in a group/ticket show, try again in %d min(s)", ch.GlobalConfig.Interval)
 			} else if errors.Is(err, internal.ErrHiddenStream) {
 				ch.Info("channel is hidden, try again in %d min(s)", ch.GlobalConfig.Interval)
 			} else if errors.Is(err, internal.ErrCloudflareBlocked) {
@@ -107,27 +122,42 @@ func (ch *Channel) Monitor(runID uint64) {
 					ch.host.Notify(fmt.Sprintf("cf_channel:%s", ch.Config.Username), "⚠️ Cloudflare Block", fmt.Sprintf("`%s` has been blocked by Cloudflare %d times consecutively", ch.Config.Username, ch.CFBlockCount))
 				}
 				ch.host.ReportCFBlock(ch.Config.Username)
-				ch.Info("channel was blocked by Cloudflare; try with `-cookies` and `-user-agent`? try again in %d min(s)", ch.GlobalConfig.Interval)
+				ch.Info("channel was blocked by Cloudflare; refresh site cookies/User-Agent or use on-demand recovery; retrying in %d min(s)", ch.GlobalConfig.Interval)
 			} else if errors.Is(err, internal.ErrAgeVerification) {
-				ch.Info("age verification required; pass cookies with `-cookies` to authenticate, try again in %d min(s)", ch.GlobalConfig.Interval)
+				ch.Info("age verification required; configure site cookies to authenticate, try again in %d min(s)", ch.GlobalConfig.Interval)
 			} else if errors.Is(err, internal.ErrRoomPasswordRequired) {
 				ch.Info("room requires a password, try again in %d min(s)", ch.GlobalConfig.Interval)
+			} else if errors.Is(err, internal.ErrHTTPUnauthorized) {
+				ch.Info("server returned HTTP 401 unauthorized; check site session cookies; retrying in %d min(s)", ch.GlobalConfig.Interval)
 			} else if errors.Is(err, internal.ErrHTTPForbidden) {
 				ch.Info("server or CDN returned HTTP 403; this does not establish that the room is private; retrying in %d min(s)", ch.GlobalConfig.Interval)
+			} else if errors.Is(err, internal.ErrHTTPRateLimited) {
+				ch.Info("server returned HTTP 429 rate limit; retrying in %s", nextDelay)
+			} else if errors.Is(err, internal.ErrHTTPServerError) {
+				ch.Info("server returned HTTP 5xx error; retrying in %s", nextDelay)
+			} else if errors.Is(err, internal.ErrDNSError) {
+				ch.Error("DNS resolution failed: retrying in %s", nextDelay)
+			} else if errors.Is(err, internal.ErrTLSError) {
+				ch.Error("TLS verification failed (never disabled): retrying in %s", nextDelay)
+			} else if errors.Is(err, internal.ErrTimeout) {
+				ch.Info("request timed out: retrying in %s", nextDelay)
+			} else if errors.Is(err, internal.ErrMouflonDecrypt) {
+				ch.Error("MOUFLON decryption failed (update PD key or run browser recovery): retrying in %s", nextDelay)
+			} else if errors.Is(err, internal.ErrCDNError) {
+				ch.Error("CDN request failed after bounded failover: retrying in %s", nextDelay)
 			} else if errors.Is(err, context.Canceled) {
 				// ...
 			} else {
-				ch.Error("on retry: %s: retrying in 10s", err.Error())
+				ch.Error("on retry: %s: retrying in %s", err.Error(), nextDelay)
 			}
 		}
-		delayFn := func(_ uint, err error, _ *retry.Config) time.Duration {
+		delayFn := func(attempt uint, err error, _ *retry.Config) time.Duration {
 			if isExpectedOffline(err) {
 				base := time.Duration(ch.GlobalConfig.Interval) * time.Minute
 				jitter := time.Duration(rand.Int63n(int64(base/5))) - base/10 // ±10% of interval
 				return base + jitter
 			}
-			// Transient error (502, decode failure, network hiccup) - recover quickly
-			return 10 * time.Second
+			return transientBackoff(attempt)
 		}
 		if err = retry.Do(
 			pipeline,

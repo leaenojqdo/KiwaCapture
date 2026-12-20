@@ -2,8 +2,12 @@ package internal
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,32 +18,77 @@ import (
 	"github.com/HeapOfChaos/goondvr/entity"
 )
 
-// Req represents an HTTP client with customized settings.
+// Req represents an HTTP client with customized settings and strict host isolation.
 type Req struct {
 	Config  *entity.Config
 	client  *http.Client
-	isMedia bool   // when true, omits browser-spoofing headers not needed for CDN media requests
+	isMedia bool   // when true, omits browser-spoofing headers and cookies for CDN requests
 	referer string // CDN Referer/Origin override; only used when isMedia is true
+	service string // optional service hint: "chaturbate", "stripchat", or "" (derived from host)
 }
 
-// NewReq creates a new HTTP client for Chaturbate page requests.
+func newHTTPClient() *http.Client {
+	return &http.Client{
+		Transport:     CreateTransport(),
+		CheckRedirect: safeCheckRedirect,
+	}
+}
+
+// safeCheckRedirect strips Cookie and Authorization headers whenever a redirect
+// crosses hosts and caps redirect depth so session cookies never leak to third parties.
+func safeCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("too many redirects (%d): %w", len(via), ErrRedirectRejected)
+	}
+	if len(via) > 0 {
+		prevHost := strings.ToLower(via[len(via)-1].URL.Hostname())
+		nextHost := strings.ToLower(req.URL.Hostname())
+		if prevHost != "" && nextHost != "" && !hostsShareSite(prevHost, nextHost) {
+			req.Header.Del("Cookie")
+			req.Header.Del("Authorization")
+		}
+	}
+	return nil
+}
+
+func hostsShareSite(a, b string) bool {
+	if a == b {
+		return true
+	}
+	for _, root := range []string{"chaturbate.com", "stripchat.com"} {
+		aMatch := a == root || strings.HasSuffix(a, "."+root)
+		bMatch := b == root || strings.HasSuffix(b, "."+root)
+		if aMatch && bMatch {
+			return true
+		}
+	}
+	return false
+}
+
+// NewReq creates a new HTTP client for page/API requests.
 func NewReq(config ...*entity.Config) *Req {
 	return &Req{
+		Config: runtimeConfig(config),
+		client: newHTTPClient(),
+	}
+}
+
+// NewServiceReq creates an HTTP client bound to a specific site profile
+// ("chaturbate" or "stripchat") for strict cookie and User-Agent isolation.
+func NewServiceReq(service string, config ...*entity.Config) *Req {
+	return &Req{
 		Config:  runtimeConfig(config),
-		client: &http.Client{
-			Transport: CreateTransport(),
-		},
+		client:  newHTTPClient(),
+		service: entity.NormalizeSite(service),
 	}
 }
 
 // NewMediaReq creates a new HTTP client for CDN media requests (playlists, segments).
-// It omits headers like X-Requested-With that are only needed for Chaturbate page fetches.
+// It omits headers like X-Requested-With and never attaches session cookies.
 func NewMediaReq(config ...*entity.Config) *Req {
 	return &Req{
 		Config:  runtimeConfig(config),
-		client: &http.Client{
-			Transport: CreateTransport(),
-		},
+		client:  newHTTPClient(),
 		isMedia: true,
 	}
 }
@@ -49,9 +98,7 @@ func NewMediaReq(config ...*entity.Config) *Req {
 func NewMediaReqWithReferer(referer string, config ...*entity.Config) *Req {
 	return &Req{
 		Config:  runtimeConfig(config),
-		client: &http.Client{
-			Transport: CreateTransport(),
-		},
+		client:  newHTTPClient(),
 		isMedia: true,
 		referer: referer,
 	}
@@ -85,6 +132,73 @@ func CreateTransport() *http.Transport {
 	return newTransport
 }
 
+// ClassifyNetError maps common transport errors into distinct sentinel errors
+// while keeping the underlying cause wrapped.
+func ClassifyNetError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
+	if errors.Is(err, ErrRedirectRejected) {
+		return err
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %v", ErrTimeout, err)
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return fmt.Errorf("%w: %v", ErrTimeout, err)
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return fmt.Errorf("%w: %v", ErrDNSError, err)
+	}
+	var unkAuth x509.UnknownAuthorityError
+	var certInvalid x509.CertificateInvalidError
+	var hostErr x509.HostnameError
+	var recErr tls.RecordHeaderError
+	if errors.As(err, &unkAuth) || errors.As(err, &certInvalid) || errors.As(err, &hostErr) || errors.As(err, &recErr) {
+		return fmt.Errorf("%w: %v", ErrTLSError, err)
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "tls:") || strings.Contains(lower, "x509:") {
+		return fmt.Errorf("%w: %v", ErrTLSError, err)
+	}
+	return err
+}
+
+// ClassifyHTTPResponse maps blocking or non-success HTTP responses to typed errors.
+func ClassifyHTTPResponse(resp *http.Response, body []byte) error {
+	if resp == nil {
+		return nil
+	}
+	if isCloudflareBlockedResponse(resp, body) {
+		return ErrCloudflareBlocked
+	}
+	if strings.Contains(string(body), "Verify your age") {
+		return ErrAgeVerification
+	}
+	switch resp.StatusCode {
+	case http.StatusUnauthorized:
+		return fmt.Errorf("HTTP %d unauthorized: %w", resp.StatusCode, ErrHTTPUnauthorized)
+	case http.StatusForbidden:
+		return fmt.Errorf("HTTP 403 access denied (not enough information to classify the room as private): %w", ErrHTTPForbidden)
+	case http.StatusNotFound:
+		return ErrNotFound
+	case http.StatusTooManyRequests:
+		return fmt.Errorf("HTTP %d rate limited: %w", resp.StatusCode, ErrHTTPRateLimited)
+	}
+	if resp.StatusCode >= 500 && resp.StatusCode <= 599 {
+		return fmt.Errorf("HTTP %d server error: %w", resp.StatusCode, ErrHTTPServerError)
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("HTTP %d: %w", resp.StatusCode, ErrHTTPBadStatus)
+	}
+	return nil
+}
+
 // Get sends an HTTP GET request and returns the response as a string.
 func (h *Req) Get(ctx context.Context, url string) (string, error) {
 	resp, err := h.GetBytes(ctx, url)
@@ -104,7 +218,7 @@ func (h *Req) GetBytes(ctx context.Context, url string) ([]byte, error) {
 
 	resp, err := h.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("client do: %w", err)
+		return nil, fmt.Errorf("client do: %w", ClassifyNetError(err))
 	}
 	defer resp.Body.Close()
 
@@ -118,27 +232,18 @@ func (h *Req) GetBytes(ctx context.Context, url string) ([]byte, error) {
 
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("read body: %w", err)
+		return nil, fmt.Errorf("read body: %w", ClassifyNetError(err))
 	}
 
 	if h.config().Debug && shouldDumpDebugResponse(resp, b) {
 		dumpDebugResponse(req.URL.String(), resp, b)
 	}
 
-	// Check for Cloudflare protection
-	if isCloudflareBlockedResponse(resp, b) {
-		return nil, ErrCloudflareBlocked
-	}
-	// Check for Age Verification
-	if strings.Contains(string(b), "Verify your age") {
-		return nil, ErrAgeVerification
+	if err := ClassifyHTTPResponse(resp, b); err != nil {
+		return nil, err
 	}
 
-	if resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("HTTP 403 access denied (not enough information to classify the room as private): %w", ErrHTTPForbidden)
-	}
-
-	return b, err
+	return b, nil
 }
 
 // CreateRequest constructs an HTTP GET request with necessary headers.
@@ -166,45 +271,46 @@ func (h *Req) DoRequest(req *http.Request) (string, error) {
 
 	resp, err := h.client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("client do: %w", err)
+		return "", fmt.Errorf("client do: %w", ClassifyNetError(err))
 	}
 	defer resp.Body.Close()
 
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("read body: %w", err)
+		return "", fmt.Errorf("read body: %w", ClassifyNetError(err))
 	}
 
 	if h.config().Debug && shouldDumpDebugResponse(resp, b) {
 		dumpDebugResponse(req.URL.String(), resp, b)
 	}
 
-	// Check for Cloudflare protection
-	if isCloudflareBlockedResponse(resp, b) {
-		return "", ErrCloudflareBlocked
-	}
-	// Check for Age Verification
-	if strings.Contains(string(b), "Verify your age") {
-		return "", ErrAgeVerification
-	}
-
-	if resp.StatusCode == http.StatusForbidden {
-		return "", fmt.Errorf("HTTP 403 access denied (not enough information to classify the room as private): %w", ErrHTTPForbidden)
+	if err := ClassifyHTTPResponse(resp, b); err != nil {
+		return "", err
 	}
 
 	return string(b), nil
 }
 
-// SetRequestHeaders applies necessary headers to the request.
+// SetRequestHeaders applies necessary headers to the request with strict
+// per-service isolation for cookies, User-Agent, and Referer/Origin.
 func (h *Req) SetRequestHeaders(req *http.Request) {
+	cfg := h.config()
 	if h.isMedia {
 		ref := h.referer
 		if ref == "" {
-			ref = "https://chaturbate.com/"
+			if h.service == "stripchat" {
+				ref = cfg.EffectiveStripchatDomain()
+			} else {
+				ref = cfg.EffectiveChaturbateDomain()
+			}
 		}
 		req.Header.Set("Referer", ref)
 		req.Header.Set("Origin", strings.TrimRight(ref, "/"))
 	} else {
+		domain := cfg.EffectiveChaturbateDomain()
+		if h.isStripchatTarget(req.URL) {
+			domain = cfg.EffectiveStripchatDomain()
+		}
 		req.Header.Set("Accept", "*/*")
 		req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 		req.Header.Set("Cache-Control", "no-cache")
@@ -213,42 +319,119 @@ func (h *Req) SetRequestHeaders(req *http.Request) {
 		req.Header.Set("Sec-Fetch-Dest", "empty")
 		req.Header.Set("Sec-Fetch-Mode", "cors")
 		req.Header.Set("Sec-Fetch-Site", "same-origin")
-		req.Header.Set("Referer", deriveBrowserReferer(req.URL, h.config().Domain))
+		req.Header.Set("Referer", deriveBrowserReferer(req.URL, domain))
 
 		// X-Requested-With helps bypass Cloudflare on chaturbate.com page fetches.
-		// Do NOT send it to CDN media hosts (mmcdn.com) as it may cause rejection.
+		// Do NOT send it to CDN media hosts (mmcdn.com / doppiocdn) as it may cause rejection.
 		req.Header.Set("X-Requested-With", "XMLHttpRequest")
 	}
-	if h.config().UserAgent != "" {
-		req.Header.Set("User-Agent", h.config().UserAgent)
+	if ua := h.resolveUserAgent(req.URL, cfg); ua != "" {
+		req.Header.Set("User-Agent", ua)
 	}
-	if shouldSendConfiguredCookies(req.URL, h.config()) {
-		if cookieHeader := NormalizeCookieString(h.config().Cookies); cookieHeader != "" {
+	if cookies := h.resolveCookies(req.URL, cfg); cookies != "" {
+		if cookieHeader := NormalizeCookieString(cookies); cookieHeader != "" {
 			req.Header.Set("Cookie", cookieHeader)
 		}
+	} else {
+		req.Header.Del("Cookie")
 	}
+}
+
+func (h *Req) isStripchatTarget(target *url.URL) bool {
+	if h.service == "stripchat" {
+		return true
+	}
+	if target != nil && hostMatchesDomain(strings.ToLower(target.Hostname()), configuredHost(h.config().EffectiveStripchatDomain()), "stripchat.com") {
+		return true
+	}
+	if h.referer != "" {
+		if u, err := url.Parse(h.referer); err == nil {
+			if hostMatchesDomain(strings.ToLower(u.Hostname()), configuredHost(h.config().EffectiveStripchatDomain()), "stripchat.com") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (h *Req) resolveUserAgent(target *url.URL, cfg *entity.Config) string {
+	if h.isStripchatTarget(target) {
+		return cfg.EffectiveStripchatUserAgent()
+	}
+	if target != nil && strings.Contains(strings.ToLower(target.Hostname()), "doppiocdn") {
+		return cfg.EffectiveStripchatUserAgent()
+	}
+	return cfg.EffectiveChaturbateUserAgent()
+}
+
+func (h *Req) resolveCookies(target *url.URL, cfg *entity.Config) string {
+	if h.isMedia || target == nil {
+		return ""
+	}
+	host := strings.ToLower(target.Hostname())
+	if host == "" {
+		return ""
+	}
+
+	scHost := configuredHost(cfg.EffectiveStripchatDomain())
+	cbHost := configuredHost(cfg.EffectiveChaturbateDomain())
+
+	// Never send Chaturbate cookies to Stripchat or Stripchat cookies to Chaturbate.
+	if hostMatchesDomain(host, scHost, "stripchat.com") {
+		if h.service == "chaturbate" {
+			return ""
+		}
+		return cfg.EffectiveStripchatCookies()
+	}
+	if hostMatchesDomain(host, cbHost, "chaturbate.com") {
+		if h.service == "stripchat" {
+			return ""
+		}
+		return cfg.EffectiveChaturbateCookies()
+	}
+	// Never send session cookies to CDNs or unrelated third-party hosts.
+	return ""
 }
 
 func shouldSendConfiguredCookies(target *url.URL, cfg *entity.Config) bool {
 	if target == nil {
 		return false
 	}
-
 	host := strings.ToLower(target.Hostname())
 	if host == "" {
 		return false
 	}
-
-	if configuredHost := configuredCookieHost(cfg); configuredHost != "" {
-		return host == configuredHost || strings.HasSuffix(host, "."+configuredHost)
+	cbHost := configuredCookieHost(cfg)
+	scHost := ""
+	if cfg != nil {
+		scHost = configuredHost(cfg.EffectiveStripchatDomain())
 	}
+	return hostMatchesDomain(host, cbHost, "chaturbate.com") ||
+		hostMatchesDomain(host, scHost, "stripchat.com")
+}
 
-	return host == "chaturbate.com" || strings.HasSuffix(host, ".chaturbate.com")
+func hostMatchesDomain(host, configured, fallback string) bool {
+	if host == "" {
+		return false
+	}
+	if configured != "" && (host == configured || strings.HasSuffix(host, "."+configured)) {
+		return true
+	}
+	if fallback != "" && (host == fallback || strings.HasSuffix(host, "."+fallback)) {
+		return true
+	}
+	return false
 }
 
 func configuredCookieHost(cfg *entity.Config) string {
-	if cfg == nil { return "" }
-	domain := strings.TrimSpace(cfg.Domain)
+	if cfg == nil {
+		return ""
+	}
+	return configuredHost(cfg.Domain)
+}
+
+func configuredHost(domain string) string {
+	domain = strings.TrimSpace(domain)
 	if domain == "" {
 		return ""
 	}

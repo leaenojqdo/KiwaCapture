@@ -1,6 +1,11 @@
 package stripchat
 
-import "testing"
+import (
+	"errors"
+	"testing"
+
+	"github.com/HeapOfChaos/goondvr/internal"
+)
 
 func TestSelectBrowserPlaylistURLPrefersRootPlaylist(t *testing.T) {
 	urls := []string{
@@ -67,3 +72,93 @@ func TestSelectLiveThumbURLPrefersDoppioThumb(t *testing.T) {
 		t.Fatalf("selectLiveThumbURL() = %q, want %q", got, want)
 	}
 }
+
+func TestStreamInfoStatusClassification(t *testing.T) {
+	cases := []struct {
+		status string
+		want   error
+	}{
+		{"private", internal.ErrPrivateStream},
+		{"p2p", internal.ErrPrivateStream},
+		{"groupShow", internal.ErrGroupShow},
+		{"ticketShow", internal.ErrGroupShow},
+		{"hidden", internal.ErrHiddenStream},
+		{"offline", internal.ErrChannelOffline},
+	}
+
+	for _, tc := range cases {
+		var resp camResponse
+		resp.User.User.Status = tc.status
+		resp.User.User.IsOnline = true
+		resp.Cam.IsCamActive = true
+		if _, err := streamInfoFromCamResponse(resp); !errors.Is(err, tc.want) {
+			t.Fatalf("status %q err = %v, want %v", tc.status, err, tc.want)
+		}
+	}
+}
+
+func TestCDNFailoverAndLastWorkingHostMemory(t *testing.T) {
+	ResetBrowserRecoveryCache()
+	primary := "https://b-hls-05.doppiocdn.com/hls/12345/master_12345.m3u8"
+	candidates := CandidateCDNURLs(primary, "stream_12345")
+	if len(candidates) != 2 {
+		t.Fatalf("expected 2 doppiocdn candidates, got %v", candidates)
+	}
+	if candidates[1] != "https://b-hls-05.doppiocdn.net/hls/12345/master_12345.m3u8" {
+		t.Fatalf("unexpected alternate CDN candidate: %q", candidates[1])
+	}
+
+	RecordWorkingCDNHost("stream_12345", candidates[1])
+	reordered := CandidateCDNURLs(primary, "stream_12345")
+	if reordered[0] != candidates[1] {
+		t.Fatalf("expected last working host first, got %v", reordered)
+	}
+
+	// Non-doppiocdn URLs (e.g. Chaturbate) must remain untouched.
+	cbURL := "https://edge12.stream.highwebmedia.com/live-edge/amlst:demo/playlist.m3u8"
+	cbCandidates := CandidateCDNURLs(cbURL, "cb_demo")
+	if len(cbCandidates) != 1 || cbCandidates[0] != cbURL {
+		t.Fatalf("Chaturbate URL should not be modified: %v", cbCandidates)
+	}
+}
+
+func TestBrowserRecoveryValidationAndConsumption(t *testing.T) {
+	ResetBrowserRecoveryCache()
+	if err := SubmitBrowserRecovery(BrowserRecoveryPayload{
+		Username:    "demo",
+		PlaylistURL: "http://edge-hls.doppiocdn.net/hls/1/master.m3u8?playlistType=lowLatency",
+	}); err == nil {
+		t.Fatal("expected non-HTTPS recovery URL to be rejected")
+	}
+
+	if err := SubmitBrowserRecovery(BrowserRecoveryPayload{
+		Username:    "demo",
+		PlaylistURL: "https://evil.example.com/hls/1/master.m3u8?playlistType=lowLatency",
+	}); err == nil {
+		t.Fatal("expected disallowed host recovery URL to be rejected")
+	}
+
+	goodPlaylist := "https://media-hls.doppiocdn.net/b-hls-06/123/123.m3u8?playlistType=lowLatency&psch=v2&pkey=abc"
+	if err := SubmitBrowserRecovery(BrowserRecoveryPayload{
+		Username:    "DemoUser",
+		PlaylistURL: goodPlaylist,
+		ResourceURLs: []string{
+			goodPlaylist,
+			"https://evil.example.com/tracker.js",
+		},
+	}); err != nil {
+		t.Fatalf("unexpected error submitting valid recovery hint: %v", err)
+	}
+
+	hint, ok := ConsumeBrowserRecovery("demouser")
+	if !ok || hint.PlaylistURL != goodPlaylist {
+		t.Fatalf("ConsumeBrowserRecovery = (%+v, %v), want %q", hint, ok, goodPlaylist)
+	}
+	if len(hint.ResourceURLs) != 1 || hint.ResourceURLs[0] != goodPlaylist {
+		t.Fatalf("disallowed resource URL was not filtered: %v", hint.ResourceURLs)
+	}
+	if _, again := ConsumeBrowserRecovery("demouser"); again {
+		t.Fatal("recovery hint should be consumed once")
+	}
+}
+

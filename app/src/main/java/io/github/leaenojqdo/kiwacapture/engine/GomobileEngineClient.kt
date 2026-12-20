@@ -31,6 +31,12 @@ interface EngineBackend : Closeable {
     fun deleteCompletedFile(name: String, expectedSize: Long, expectedModifiedAt: Long)
     fun getRecoveryFilesJson(): String
     fun deleteRecoveryFile(name: String, expectedSize: Long, expectedModifiedAt: Long)
+    fun supportsBrowserRecovery(): Boolean = false
+    fun submitBrowserRecoveryJson(recoveryJson: String) {
+        throw UnsupportedOperationException(
+            "Este KiwaCaptureEngine.aar no incluye SubmitBrowserRecoveryJSON; recompila el AAR desde el motor actualizado."
+        )
+    }
     override fun close()
 }
 
@@ -128,6 +134,7 @@ private class ReflectiveGomobileBackend(private val instance: Any) : EngineBacke
         Long::class.javaPrimitiveType!!,
         Long::class.javaPrimitiveType!!
     )
+    private val submitBrowserRecoveryMethod: Method? = findOptionalMethod("submitBrowserRecoveryJSON", String::class.java)
     private val closeMethod = requireMethod("close")
 
     override fun start() {
@@ -182,17 +189,30 @@ private class ReflectiveGomobileBackend(private val instance: Any) : EngineBacke
         invokeVoid(deleteRecoveryFileMethod, name, expectedSize, expectedModifiedAt)
     }
 
+    override fun supportsBrowserRecovery(): Boolean = submitBrowserRecoveryMethod != null
+
+    override fun submitBrowserRecoveryJson(recoveryJson: String) {
+        val method = submitBrowserRecoveryMethod ?: throw UnsupportedOperationException(
+            "Este KiwaCaptureEngine.aar no incluye SubmitBrowserRecoveryJSON; recompila el AAR desde el motor actualizado."
+        )
+        invokeVoid(method, recoveryJson)
+    }
+
     override fun close() {
         invokeVoid(closeMethod)
     }
 
     private fun requireMethod(name: String, vararg params: Class<*>): Method {
-        val altName = name.replaceFirstChar { it.uppercaseChar() }
-        return runCatching { cls.getMethod(name, *params) }.getOrNull()
-            ?: runCatching { cls.getMethod(altName, *params) }.getOrNull()
+        return findOptionalMethod(name, *params)
             ?: throw EngineUnavailableException(
                 "Firma inesperada en ${cls.name}: falta el método $name(${params.joinToString { it.simpleName }})."
             )
+    }
+
+    private fun findOptionalMethod(name: String, vararg params: Class<*>): Method? {
+        val altName = name.replaceFirstChar { it.uppercaseChar() }
+        return runCatching { cls.getMethod(name, *params) }.getOrNull()
+            ?: runCatching { cls.getMethod(altName, *params) }.getOrNull()
     }
 
     private fun invokeVoid(method: Method, vararg args: Any) {

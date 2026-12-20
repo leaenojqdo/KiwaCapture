@@ -119,4 +119,89 @@ class EngineJsonCodecTest {
         assertTrue(!redacted.contains("rawsecretvalue"))
         assertTrue(redacted.contains("[REDACTADO]"))
     }
+
+    @Test
+    fun `isolated service profiles encode separately without leaking stripchat cookies into legacy field`() {
+        val json = EngineJsonCodec.encodeEngineConfig(
+            EngineInitConfig(
+                recordingRoot = "/staging",
+                chaturbateCookies = "cb_sess=cb123",
+                chaturbateUserAgent = "CB-UA/1.0",
+                stripchatCookies = "sc_sess=sc456",
+                stripchatUserAgent = "SC-UA/2.0",
+                stripchatDomain = "https://stripchat.example/"
+            )
+        )
+        assertTrue(json.contains(""""cookies":"cb_sess=cb123""""))
+        assertTrue(json.contains(""""chaturbate_cookies":"cb_sess=cb123""""))
+        assertTrue(json.contains(""""user_agent":"CB-UA\/1.0"""") || json.contains(""""user_agent":"CB-UA/1.0""""))
+        assertTrue(json.contains(""""chaturbate_user_agent":"CB-UA\/1.0"""") || json.contains(""""chaturbate_user_agent":"CB-UA/1.0""""))
+        assertTrue(json.contains(""""stripchat_cookies":"sc_sess=sc456""""))
+        assertTrue(json.contains(""""stripchat_user_agent":"SC-UA\/2.0"""") || json.contains(""""stripchat_user_agent":"SC-UA/2.0""""))
+        assertTrue(json.contains(""""stripchat_domain":"https:\/\/stripchat.example\/"""") || json.contains(""""stripchat_domain":"https://stripchat.example/""""))
+
+        val scOnlyJson = EngineJsonCodec.encodeEngineConfig(
+            EngineInitConfig(
+                recordingRoot = "/staging",
+                stripchatCookies = "sc_only=secret789"
+            )
+        )
+        assertTrue(!scOnlyJson.contains(""""cookies":"""))
+        assertTrue(!scOnlyJson.contains(""""chaturbate_cookies":"""))
+        assertTrue(scOnlyJson.contains(""""stripchat_cookies":"sc_only=secret789""""))
+    }
+
+    @Test
+    fun `encodeBrowserRecovery serializes stripchat recovery payload accurately`() {
+        val json = EngineJsonCodec.encodeBrowserRecovery(
+            channelId = "stripchat__model1",
+            username = "model1",
+            playlistUrl = "https://media-hls.doppiocdn.com/b-hls-01/123/123.m3u8?playlistType=lowLatency",
+            resourceUrls = listOf(
+                "https://stripchat.com/model1",
+                "https://edge-hls.doppiocdn.net/hls/123/master/123_auto.m3u8"
+            ),
+            pageTitle = "model1 live"
+        )
+        assertTrue(json.contains(""""channel_id":"stripchat__model1""""))
+        assertTrue(json.contains(""""site":"stripchat""""))
+        assertTrue(json.contains(""""username":"model1""""))
+        assertTrue(json.contains("media-hls.doppiocdn.com"))
+        assertTrue(json.contains("edge-hls.doppiocdn.net"))
+        assertTrue(json.contains(""""page_title":"model1 live""""))
+    }
+
+    @Test
+    fun `log redactor removes isolated cookie keys and pkey query parameters`() {
+        val line = """chaturbate_cookies="cb=secretA" stripchat_cookies=sc=secretB https://media-hls.doppiocdn.com/a.m3u8?psch=v2&pkey=superpkey123&x=1"""
+        val redacted = LogRedactor.redact(line)
+        assertTrue(!redacted.contains("secretA"))
+        assertTrue(!redacted.contains("secretB"))
+        assertTrue(!redacted.contains("superpkey123"))
+        assertTrue(redacted.contains("[REDACTADO]"))
+    }
+
+    @Test
+    fun `snapshot detects newly classified http, mouflon, tls, and dns errors`() {
+        val snap = EngineJsonCodec.decodeSnapshot(
+            """
+            {
+              "version": 1,
+              "channels": [
+                {"id":"stripchat__a","site":"stripchat","username":"a","status":"error","online":false,"paused":false,"finalizing":false,"logs":["HTTP 429 rate limited"]},
+                {"id":"stripchat__b","site":"stripchat","username":"b","status":"error","online":false,"paused":false,"finalizing":false,"logs":["MOUFLON decryption failed"]},
+                {"id":"stripchat__c","site":"stripchat","username":"c","status":"error","online":false,"paused":false,"finalizing":false,"logs":["TLS verification error"]},
+                {"id":"stripchat__d","site":"stripchat","username":"d","status":"error","online":false,"paused":false,"finalizing":false,"logs":["DNS resolution failed"]},
+                {"id":"chaturbate__e","site":"chaturbate","username":"e","status":"error","online":false,"paused":false,"finalizing":false,"logs":["HTTP 401 unauthorized"]}
+              ]
+            }
+            """.trimIndent()
+        )
+        val byId = snap.channels.associateBy { it.id }
+        assertEquals(ChannelVisualStatus.ERROR, byId["stripchat__a"]?.status)
+        assertEquals(ChannelVisualStatus.ERROR, byId["stripchat__b"]?.status)
+        assertEquals(ChannelVisualStatus.ERROR, byId["stripchat__c"]?.status)
+        assertEquals(ChannelVisualStatus.ERROR, byId["stripchat__d"]?.status)
+        assertEquals(ChannelVisualStatus.ERROR, byId["chaturbate__e"]?.status)
+    }
 }

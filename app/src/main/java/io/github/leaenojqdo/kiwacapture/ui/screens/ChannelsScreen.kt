@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -74,12 +75,14 @@ fun ChannelsScreen(
     onUpdateChannel: (ChannelConfig, Int, Int, Int, Int, (String?) -> Unit) -> Unit,
     onToggleEnabled: (String, Boolean) -> Unit,
     onRemoveChannel: (String) -> Unit,
+    onRecoverStripchat: (String, String, String, List<String>, String) -> Unit = { _, _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val palette = LocalAeroPalette.current
     var showAddDialog by remember { mutableStateOf(false) }
     var editingChannel by remember { mutableStateOf<ChannelConfig?>(null) }
     var deletingChannel by remember { mutableStateOf<ChannelConfig?>(null) }
+    var recoveringChannel by remember { mutableStateOf<ChannelConfig?>(null) }
     var siteFilter by remember { mutableStateOf<SupportedSite?>(null) }
 
     val filtered = remember(uiState.channels, siteFilter) {
@@ -171,7 +174,12 @@ fun ChannelsScreen(
                         isFinalizing = isFinalizing,
                         onToggleEnabled = { onToggleEnabled(channel.id, !channel.enabled) },
                         onEdit = { editingChannel = channel },
-                        onDelete = { deletingChannel = channel }
+                        onDelete = { deletingChannel = channel },
+                        onRecoverStripchat = if (channel.site == SupportedSite.STRIPCHAT) {
+                            { recoveringChannel = channel }
+                        } else {
+                            null
+                        }
                     )
                 }
             }
@@ -231,6 +239,19 @@ fun ChannelsScreen(
             }
         )
     }
+
+    recoveringChannel?.let { target ->
+        StripchatBrowserRecoveryDialog(
+            channel = target,
+            stripchatDomain = uiState.settings.stripchatDomain,
+            stripchatUserAgent = uiState.settings.stripchatUserAgent,
+            onDismiss = { recoveringChannel = null },
+            onSubmitRecovery = { playlistUrl, resources, title ->
+                onRecoverStripchat(target.id, target.username, playlistUrl, resources, title)
+                recoveringChannel = null
+            }
+        )
+    }
 }
 
 @Composable
@@ -240,7 +261,8 @@ private fun ChannelCard(
     isFinalizing: Boolean,
     onToggleEnabled: () -> Unit,
     onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onRecoverStripchat: (() -> Unit)? = null
 ) {
     val palette = LocalAeroPalette.current
     val status = when {
@@ -381,6 +403,18 @@ private fun ChannelCard(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onRecoverStripchat != null) {
+                    IconButton(
+                        onClick = onRecoverStripchat,
+                        modifier = Modifier.testTag("recover_channel_${channel.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Language,
+                            contentDescription = stringResource(R.string.cd_stripchat_recovery, channel.username),
+                            tint = palette.accentSky
+                        )
+                    }
+                }
                 IconButton(
                     onClick = onToggleEnabled,
                     enabled = !isFinalizing,
@@ -445,7 +479,7 @@ private fun ChannelEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (isEdit) "Editar ${existing!!.id}" else stringResource(R.string.action_add_channel)) },
+        title = { Text(if (isEdit) "Editar ${existing.id}" else stringResource(R.string.action_add_channel)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (!isEdit) {

@@ -16,6 +16,11 @@ data class EngineInitConfig(
     val resolution: Int = 720,
     val cookies: String = "",
     val userAgent: String = "",
+    val chaturbateCookies: String = "",
+    val chaturbateUserAgent: String = "",
+    val stripchatCookies: String = "",
+    val stripchatUserAgent: String = "",
+    val stripchatDomain: String = "https://stripchat.com/",
     val debug: Boolean = false,
     val stripchatPdKey: String = "",
     val notifyStreamOnline: Boolean = false
@@ -45,17 +50,52 @@ data class EngineEventDto(
  */
 object EngineJsonCodec {
     fun encodeEngineConfig(config: EngineInitConfig): String {
+        val cbCookies = config.chaturbateCookies.ifBlank { config.cookies }
+        val cbUserAgent = config.chaturbateUserAgent.ifBlank { config.userAgent }
         return JSONObject().apply {
             put("recording_root", config.recordingRoot)
             put("domain", config.domain)
             put("interval", config.intervalMinutes.coerceAtLeast(1))
             put("framerate", config.framerate.coerceAtLeast(1))
             put("resolution", config.resolution.coerceAtLeast(144))
-            if (config.cookies.isNotBlank()) put("cookies", config.cookies)
-            if (config.userAgent.isNotBlank()) put("user_agent", config.userAgent)
+            // Keep legacy fields scoped strictly to Chaturbate for backward compatibility.
+            if (cbCookies.isNotBlank()) {
+                put("cookies", cbCookies)
+                put("chaturbate_cookies", cbCookies)
+            }
+            if (cbUserAgent.isNotBlank()) {
+                put("user_agent", cbUserAgent)
+                put("chaturbate_user_agent", cbUserAgent)
+            }
+            if (config.stripchatCookies.isNotBlank()) {
+                put("stripchat_cookies", config.stripchatCookies)
+            }
+            if (config.stripchatUserAgent.isNotBlank()) {
+                put("stripchat_user_agent", config.stripchatUserAgent)
+            }
+            if (config.stripchatDomain.isNotBlank()) {
+                put("stripchat_domain", config.stripchatDomain)
+            }
             put("debug", config.debug)
             if (config.stripchatPdKey.isNotBlank()) put("stripchat_pd_key", config.stripchatPdKey)
             put("notify_stream_online", config.notifyStreamOnline)
+        }.toString()
+    }
+
+    fun encodeBrowserRecovery(
+        channelId: String,
+        username: String,
+        playlistUrl: String,
+        resourceUrls: List<String>,
+        pageTitle: String = ""
+    ): String {
+        return JSONObject().apply {
+            put("channel_id", channelId)
+            put("site", SupportedSite.STRIPCHAT.wireName)
+            put("username", username)
+            put("playlist_url", playlistUrl)
+            put("resource_urls", JSONArray(resourceUrls))
+            if (pageTitle.isNotBlank()) put("page_title", pageTitle)
         }.toString()
     }
 
@@ -121,7 +161,6 @@ object EngineJsonCodec {
                     StagedFileEntry(
                         name = name,
                         sizeBytes = obj.optLong("size", 0L),
-                        // Preserves exact nanosecond Unix timestamp required by DeleteCompletedFile / DeleteRecoveryFile.
                         modifiedAtNanos = obj.optLong("modified_at", 0L),
                         isRecovery = isRecovery
                     )
@@ -148,8 +187,14 @@ object EngineJsonCodec {
         }
         val lastError = logs.lastOrNull {
             it.contains("[ERROR]", ignoreCase = true) ||
+                it.contains("HTTP 401", ignoreCase = true) ||
                 it.contains("HTTP 403", ignoreCase = true) ||
-                it.contains("Cloudflare", ignoreCase = true)
+                it.contains("HTTP 429", ignoreCase = true) ||
+                it.contains("HTTP 5xx", ignoreCase = true) ||
+                it.contains("Cloudflare", ignoreCase = true) ||
+                it.contains("MOUFLON", ignoreCase = true) ||
+                it.contains("TLS verification", ignoreCase = true) ||
+                it.contains("DNS resolution", ignoreCase = true)
         }
 
         val visualStatus = when {

@@ -127,7 +127,11 @@ class EngineCoordinator(
                 staging.ensureExists()
                 val settings = settingsRepository.current()
                 val secrets = secretStore.loadSecrets()
-                activeSecretsForRedaction = listOf(secrets.cookies, secrets.stripchatPdKey).filter { it.isNotBlank() }
+                activeSecretsForRedaction = listOf(
+                    secrets.cookies,
+                    secrets.stripchatCookies,
+                    secrets.stripchatPdKey
+                ).filter { it.isNotBlank() }
 
                 val initConfig = EngineInitConfig(
                     recordingRoot = staging.rootDir.absolutePath,
@@ -137,6 +141,11 @@ class EngineCoordinator(
                     resolution = settings.resolution,
                     cookies = secrets.cookies,
                     userAgent = settings.userAgent,
+                    chaturbateCookies = secrets.chaturbateCookies,
+                    chaturbateUserAgent = settings.chaturbateUserAgent,
+                    stripchatCookies = secrets.stripchatCookies,
+                    stripchatUserAgent = settings.stripchatUserAgent,
+                    stripchatDomain = settings.stripchatDomain,
                     debug = settings.debugMode,
                     stripchatPdKey = secrets.stripchatPdKey,
                     notifyStreamOnline = settings.notifyStreamOnline
@@ -507,6 +516,46 @@ class EngineCoordinator(
         }
     }
 
+    suspend fun submitStripchatBrowserRecovery(
+        channelId: String,
+        username: String,
+        playlistUrl: String,
+        resourceUrls: List<String>,
+        pageTitle: String = ""
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        engineMutex.withLock {
+            val engine = activeEngine
+                ?: return@withContext Result.failure(
+                    IllegalStateException("Inicia primero el servicio para enviar la recuperación al motor Go.")
+                )
+            if (!engine.supportsBrowserRecovery()) {
+                return@withContext Result.failure(
+                    UnsupportedOperationException(
+                        "Este KiwaCaptureEngine.aar no incluye SubmitBrowserRecoveryJSON; recompila el AAR desde el motor actualizado."
+                    )
+                )
+            }
+            val payloadJson = EngineJsonCodec.encodeBrowserRecovery(
+                channelId = channelId,
+                username = username,
+                playlistUrl = playlistUrl,
+                resourceUrls = resourceUrls,
+                pageTitle = pageTitle
+            )
+            runCatching {
+                engine.submitBrowserRecoveryJson(payloadJson)
+            }.onSuccess {
+                appendLog(
+                    channelId,
+                    LogSeverity.INFO,
+                    "Recuperación Stripchat enviada al motor (${resourceUrls.size} URLs observadas)."
+                )
+            }.onFailure { err ->
+                appendLog(channelId, LogSeverity.ERROR, "Fallo enviando recuperación Stripchat: ${err.message}")
+            }
+        }
+    }
+
     fun clearLogs() {
         synchronized(logFileLock) {
             runCatching { activityLogFile.delete() }
@@ -736,10 +785,17 @@ class EngineCoordinator(
         return when {
             message.contains("[ERROR]", ignoreCase = true) ||
                 message.contains("failed", ignoreCase = true) ||
-                message.contains("falló", ignoreCase = true) -> LogSeverity.ERROR
+                message.contains("falló", ignoreCase = true) ||
+                message.contains("TLS verification", ignoreCase = true) ||
+                message.contains("DNS resolution", ignoreCase = true) ||
+                message.contains("MOUFLON decryption failed", ignoreCase = true) -> LogSeverity.ERROR
             message.contains("WARN", ignoreCase = true) ||
+                message.contains("HTTP 401", ignoreCase = true) ||
                 message.contains("HTTP 403", ignoreCase = true) ||
+                message.contains("HTTP 429", ignoreCase = true) ||
+                message.contains("HTTP 5xx", ignoreCase = true) ||
                 message.contains("Cloudflare", ignoreCase = true) ||
+                message.contains("timed out", ignoreCase = true) ||
                 message.contains("recuperad", ignoreCase = true) -> LogSeverity.WARNING
             else -> LogSeverity.INFO
         }

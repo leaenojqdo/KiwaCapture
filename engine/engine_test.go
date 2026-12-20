@@ -106,3 +106,50 @@ func TestEngineAllowsOnlyOneLiveInstanceAndRecoversInterruptedFiles(t *testing.T
 	}
 	if err := e.DeleteRecoveryFile(recovered.Files[0].Name, recovered.Files[0].Size, recovered.Files[0].ModifiedAt); err != nil { t.Fatal(err) }
 }
+
+func TestEngineIsolatedServiceProfilesAndRecoveryBridge(t *testing.T) {
+	root := t.TempDir()
+	configJSON := `{
+		"recording_root":"` + root + `",
+		"chaturbate_cookies":"cb_cookie=supersecretcb",
+		"chaturbate_user_agent":"CB-Agent/1.0",
+		"stripchat_cookies":"sc_cookie=supersecretsc",
+		"stripchat_user_agent":"SC-Agent/2.0",
+		"stripchat_domain":"https://stripchat.com/"
+	}`
+	e, err := NewEngine(configJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+
+	if e.config.EffectiveChaturbateCookies() != "cb_cookie=supersecretcb" {
+		t.Fatal("Chaturbate cookies missing")
+	}
+	if e.config.EffectiveStripchatCookies() != "sc_cookie=supersecretsc" {
+		t.Fatal("Stripchat cookies missing")
+	}
+	if e.config.EffectiveStripchatUserAgent() != "SC-Agent/2.0" {
+		t.Fatal("Stripchat UA missing")
+	}
+
+	if err := e.AddChannel(`{"username":"scdemo","site":"stripchat","is_paused":true}`); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := e.GetSnapshotJSON()
+	for _, secret := range []string{"supersecretcb", "supersecretsc"} {
+		if strings.Contains(snapshot, secret) {
+			t.Fatalf("snapshot leaked %q", secret)
+		}
+	}
+
+	// Reject Chaturbate browser recovery submissions.
+	if err := e.SubmitBrowserRecoveryJSON(`{"site":"chaturbate","username":"demo","playlist_url":"https://media-hls.doppiocdn.net/x.m3u8"}`); err == nil {
+		t.Fatal("expected Chaturbate recovery submission to be rejected")
+	}
+	// Accept valid Stripchat browser recovery submission.
+	if err := e.SubmitBrowserRecoveryJSON(`{"site":"stripchat","username":"scdemo","playlist_url":"https://media-hls.doppiocdn.net/b-hls-01/1/1.m3u8?playlistType=lowLatency"}`); err != nil {
+		t.Fatalf("SubmitBrowserRecoveryJSON failed: %v", err)
+	}
+}
+

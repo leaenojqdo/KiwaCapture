@@ -205,7 +205,7 @@ fun SettingsScreen(
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onSaveSafFolder: (Uri, String) -> Unit,
     onResetFolder: () -> Unit,
-    onSaveSecrets: (String, String) -> Unit,
+    onSaveSecrets: (String, String, String) -> Unit,
     onClearSecrets: () -> Unit,
     onRefreshBattery: () -> Unit,
     modifier: Modifier = Modifier
@@ -218,9 +218,13 @@ fun SettingsScreen(
     var resText by remember(s.resolution) { mutableStateOf(s.resolution.toString()) }
     var fpsText by remember(s.framerate) { mutableStateOf(s.framerate.toString()) }
     var maxDurText by remember(s.defaultMaxDurationMinutes) { mutableStateOf(s.defaultMaxDurationMinutes.toString()) }
-    var userAgentText by remember(s.userAgent) { mutableStateOf(s.userAgent) }
+    var cbDomainText by remember(s.chaturbateDomain) { mutableStateOf(s.chaturbateDomain) }
+    var cbUserAgentText by remember(s.userAgent) { mutableStateOf(s.userAgent) }
+    var scDomainText by remember(s.stripchatDomain) { mutableStateOf(s.stripchatDomain) }
+    var scUserAgentText by remember(s.stripchatUserAgent) { mutableStateOf(s.stripchatUserAgent) }
 
-    var cookiesInput by remember { mutableStateOf("") }
+    var cbCookiesInput by remember { mutableStateOf("") }
+    var scCookiesInput by remember { mutableStateOf("") }
     var pdKeyInput by remember { mutableStateOf("") }
 
     var notifGranted by remember {
@@ -356,12 +360,48 @@ fun SettingsScreen(
                     )
                 }
                 Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.profile_chaturbate_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.accentSky
+                )
+                Spacer(Modifier.height(4.dp))
                 OutlinedTextField(
-                    value = userAgentText,
-                    onValueChange = { userAgentText = it },
-                    label = { Text("User-Agent (opcional)") },
+                    value = cbDomainText,
+                    onValueChange = { cbDomainText = it },
+                    label = { Text("Dominio Chaturbate") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("chaturbate_domain_input")
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = cbUserAgentText,
+                    onValueChange = { cbUserAgentText = it },
+                    label = { Text("User-Agent Chaturbate (opcional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("chaturbate_ua_input")
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = stringResource(R.string.profile_stripchat_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.accentAmber
+                )
+                Spacer(Modifier.height(4.dp))
+                OutlinedTextField(
+                    value = scDomainText,
+                    onValueChange = { scDomainText = it },
+                    label = { Text("Dominio Stripchat") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("stripchat_domain_input")
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = scUserAgentText,
+                    onValueChange = { scUserAgentText = it },
+                    label = { Text("User-Agent Stripchat (opcional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("stripchat_ua_input")
                 )
                 Spacer(Modifier.height(10.dp))
                 Row(
@@ -384,7 +424,10 @@ fun SettingsScreen(
                                 framerate = (fpsText.toIntOrNull() ?: 30).coerceIn(1, 120),
                                 defaultMaxDurationMinutes = (maxDurText.toIntOrNull() ?: 20).coerceAtLeast(0),
                                 intervalMinutes = (intervalText.toIntOrNull() ?: 1).coerceAtLeast(1),
-                                userAgent = userAgentText.trim()
+                                chaturbateDomain = cbDomainText.trim().ifBlank { "https://chaturbate.com/" },
+                                userAgent = cbUserAgentText.trim(),
+                                stripchatDomain = scDomainText.trim().ifBlank { "https://stripchat.com/" },
+                                stripchatUserAgent = scUserAgentText.trim()
                             )
                         }
                     },
@@ -395,7 +438,7 @@ fun SettingsScreen(
             }
         }
 
-        // Encrypted credentials via Android Keystore
+        // Encrypted credentials via Android Keystore (isolated per service)
         item {
             GlassPanel(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -407,35 +450,52 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Cookies: ${if (uiState.secretsStatus.hasCookies) "Configurado (cifrado)" else "No configurado"} · " +
-                        "Stripchat PD Key: ${if (uiState.secretsStatus.hasStripchatPdKey) "Configurado (cifrado)" else "No configurado"}",
+                    text = stringResource(R.string.profile_isolation_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Chaturbate: ${if (uiState.secretsStatus.hasChaturbateCookies) "Configurado" else "No configurado"} · " +
+                        "Stripchat: ${if (uiState.secretsStatus.hasStripchatCookies) "Configurado" else "No configurado"} · " +
+                        "PD Key: ${if (uiState.secretsStatus.hasStripchatPdKey) "Configurado" else "No configurado"}",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.accentMint
                 )
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
-                    value = cookiesInput,
-                    onValueChange = { cookiesInput = it },
-                    label = { Text("Nuevas cookies (no se muestran al guardar)") },
+                    value = cbCookiesInput,
+                    onValueChange = { cbCookiesInput = it },
+                    label = { Text("Cookies Chaturbate (dejar vacío para conservar)") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("chaturbate_cookies_input")
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = scCookiesInput,
+                    onValueChange = { scCookiesInput = it },
+                    label = { Text("Cookies Stripchat (dejar vacío para conservar)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("stripchat_cookies_input")
                 )
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = pdKeyInput,
                     onValueChange = { pdKeyInput = it },
-                    label = { Text("Stripchat PD Key (opcional)") },
+                    label = { Text("Stripchat PD Key (opcional, dejar vacío para conservar)") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("stripchat_pd_key_input")
                 )
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
-                            onSaveSecrets(cookiesInput, pdKeyInput)
-                            cookiesInput = ""
+                            onSaveSecrets(cbCookiesInput, scCookiesInput, pdKeyInput)
+                            cbCookiesInput = ""
+                            scCookiesInput = ""
                             pdKeyInput = ""
                         },
                         modifier = Modifier.testTag("save_secrets_button")

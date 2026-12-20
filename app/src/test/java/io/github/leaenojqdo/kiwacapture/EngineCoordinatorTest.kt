@@ -147,6 +147,126 @@ class EngineCoordinatorTest {
         )
     }
 
+    @Test
+    fun `stripchat browser recovery rejects unsupported backend and succeeds when supported`() = runTest {
+        val unsupportedBackend = minimalFakeBackend(supportsRecovery = false)
+        val unsupportedCoordinator = createCoordinator { unsupportedBackend }
+        assertTrue(unsupportedCoordinator.startEngine().isSuccess)
+        val unsupportedRes = unsupportedCoordinator.submitStripchatBrowserRecovery(
+            channelId = "stripchat__demo",
+            username = "demo",
+            playlistUrl = "https://media-hls.doppiocdn.com/b-hls-01/1/1.m3u8",
+            resourceUrls = listOf("https://stripchat.com/demo")
+        )
+        assertTrue(unsupportedRes.isFailure)
+        assertTrue(unsupportedRes.exceptionOrNull() is UnsupportedOperationException)
+        unsupportedCoordinator.stopEngine()
+
+        var capturedRecoveryJson: String? = null
+        val supportedBackend = minimalFakeBackend(
+            supportsRecovery = true,
+            onRecovery = { capturedRecoveryJson = it }
+        )
+        val supportedCoordinator = createCoordinator { supportedBackend }
+        assertTrue(supportedCoordinator.startEngine().isSuccess)
+        val okRes = supportedCoordinator.submitStripchatBrowserRecovery(
+            channelId = "stripchat__demo",
+            username = "demo",
+            playlistUrl = "https://media-hls.doppiocdn.com/b-hls-01/1/1.m3u8",
+            resourceUrls = listOf("https://stripchat.com/demo"),
+            pageTitle = "demo live"
+        )
+        assertTrue(okRes.isSuccess)
+        assertTrue(capturedRecoveryJson?.contains("media-hls.doppiocdn.com") == true)
+        assertTrue(capturedRecoveryJson?.contains("stripchat__demo") == true)
+        supportedCoordinator.stopEngine()
+    }
+
+    @Test
+    fun `coordinator redacts both chaturbate and stripchat cookies from logs`() = runTest {
+        secretStore = object : SecretStore {
+            private var stored = EngineSecrets(
+                cookies = "cb_token=cbSuperSecretVal",
+                stripchatCookies = "sc_token=scSuperSecretVal",
+                stripchatPdKey = "pdsecretkey"
+            )
+            override fun loadSecrets() = stored
+            override fun saveSecrets(secrets: EngineSecrets) { stored = secrets }
+            override fun clearSecrets() { stored = EngineSecrets() }
+            override fun hasCookies() = stored.cookies.isNotBlank()
+            override fun hasStripchatPdKey() = stored.stripchatPdKey.isNotBlank()
+        }
+        val coordinator = createCoordinator {
+            minimalFakeBackend(
+                supportsRecovery = true,
+                onRecovery = { throw IllegalStateException("leaked cbSuperSecretVal scSuperSecretVal pdsecretkey") }
+            )
+        }
+        assertTrue(coordinator.startEngine().isSuccess)
+        val res = coordinator.submitStripchatBrowserRecovery(
+            channelId = "stripchat__demo",
+            username = "demo",
+            playlistUrl = "https://media-hls.doppiocdn.com/1.m3u8",
+            resourceUrls = emptyList()
+        )
+        assertTrue(res.isFailure)
+        val logs = coordinator.state.value.activeLogs
+        assertTrue(
+            logs.none {
+                it.message.contains("cbSuperSecretVal") ||
+                    it.message.contains("scSuperSecretVal") ||
+                    it.message.contains("pdsecretkey")
+            }
+        )
+        assertTrue(logs.any { it.message.contains("[REDACTADO]") })
+        coordinator.stopEngine()
+    }
+
+    @Test
+    fun `settings repository isolates chaturbate and stripchat user agents and domains`() = runTest {
+        val repo = SettingsRepository(context)
+        repo.update {
+            it.copy(
+                chaturbateDomain = "https://chaturbate.com/",
+                userAgent = "Chaturbate-Agent/1.0",
+                stripchatDomain = "https://stripchat.example/",
+                stripchatUserAgent = "Stripchat-Agent/2.0"
+            )
+        }
+        val saved = repo.current()
+        assertEquals("Chaturbate-Agent/1.0", saved.userAgent)
+        assertEquals("Chaturbate-Agent/1.0", saved.chaturbateUserAgent)
+        assertEquals("https://stripchat.example/", saved.stripchatDomain)
+        assertEquals("Stripchat-Agent/2.0", saved.stripchatUserAgent)
+    }
+
+    private fun minimalFakeBackend(
+        supportsRecovery: Boolean,
+        onRecovery: ((String) -> Unit)? = null
+    ): EngineBackend = object : EngineBackend {
+        override fun start() {}
+        override fun addChannel(channelJson: String) {}
+        override fun updateChannel(channelJson: String) {}
+        override fun setChannelEnabled(channelId: String, enabled: Boolean) {}
+        override fun startRecording(channelId: String) {}
+        override fun stopRecording(channelId: String) {}
+        override fun removeChannel(channelId: String) {}
+        override fun getSnapshotJson() = """{"version":1,"channels":[]}"""
+        override fun drainEventsJson() = """[]"""
+        override fun getCompletedFilesJson() = """{"version":1,"files":[]}"""
+        override fun deleteCompletedFile(name: String, expectedSize: Long, expectedModifiedAt: Long) {}
+        override fun getRecoveryFilesJson() = """{"version":1,"files":[]}"""
+        override fun deleteRecoveryFile(name: String, expectedSize: Long, expectedModifiedAt: Long) {}
+        override fun supportsBrowserRecovery(): Boolean = supportsRecovery
+        override fun submitBrowserRecoveryJson(recoveryJson: String) {
+            if (!supportsRecovery) {
+                throw UnsupportedOperationException("unsupported")
+            }
+            onRecovery?.invoke(recoveryJson)
+        }
+        override fun close() {}
+    }
+
     private fun createCoordinator(factory: EngineFactory): EngineCoordinator {
         return EngineCoordinator(
             context = context,

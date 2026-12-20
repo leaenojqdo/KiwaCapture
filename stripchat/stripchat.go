@@ -9,10 +9,20 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/HeapOfChaos/goondvr/entity"
 	"github.com/HeapOfChaos/goondvr/internal"
 	"github.com/HeapOfChaos/goondvr/site"
+)
+
+const (
+	maxCDNFailoverEntries  = 64
+	cdnFailoverTTL         = 30 * time.Minute
+	maxRecoveryHintEntries = 32
+	recoveryHintTTL        = 15 * time.Minute
+	maxRecoveryURLs        = 64
 )
 
 func stripchatConfig(req *internal.Req) *entity.Config {
@@ -56,13 +66,267 @@ type camResponse struct {
 	} `json:"user"`
 }
 
+// BrowserRecoveryPayload is submitted on-demand by the Android WebView recovery
+// bridge (or desktop browser fallback) for a single Stripchat channel.
+type BrowserRecoveryPayload struct {
+	Username     string   `json:"username"`
+	PlaylistURL  string   `json:"playlist_url"`
+	ResourceURLs []string `json:"resource_urls,omitempty"`
+	PageTitle    string   `json:"page_title,omitempty"`
+}
+
+type recoveryHint struct {
+	payload   BrowserRecoveryPayload
+	createdAt time.Time
+}
+
+type cdnHostRecord struct {
+	host     string
+	savedAt  time.Time
+	lastUsed time.Time
+}
+
 var (
 	reStripchatMetaImage = regexp.MustCompile(`property="og:image"\s+content="([^"]+)"`)
 	reStripchatMetaDesc  = regexp.MustCompile(`property="og:description"\s+content="([^"]+)"`)
 	reStripchatTitle     = regexp.MustCompile(`<title>([^<]+)</title>`)
 	reStripchatRootM3U8  = regexp.MustCompile(`^\d+\.m3u8$`)
 	reStripchatModelID   = regexp.MustCompile(`/(\d{6,})/`)
+
+	cdnCacheMu sync.RWMutex
+	cdnCache   = make(map[string]cdnHostRecord)
+
+	recoveryMu    sync.RWMutex
+	recoveryHints = make(map[string]recoveryHint)
 )
+
+// SubmitBrowserRecovery validates and stores a bounded, TTL-expiring recovery
+// hint for a single Stripchat channel. Only HTTPS Stripchat/doppiocdn/strpst
+// URLs are accepted.
+func SubmitBrowserRecovery(payload BrowserRecoveryPayload) error {
+	username := strings.ToLower(strings.TrimSpace(payload.Username))
+	if username == "" {
+		return fmt.Errorf("stripchat recovery: username is required")
+	}
+
+	filteredResources := make([]string, 0, len(payload.ResourceURLs))
+	for _, raw := range payload.ResourceURLs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || !IsAllowedRecoveryURL(raw) {
+			continue
+		}
+		filteredResources = append(filteredResources, raw)
+		if len(filteredResources) >= maxRecoveryURLs {
+			break
+		}
+	}
+
+	playlistURL := strings.TrimSpace(payload.PlaylistURL)
+	if playlistURL != "" {
+		if !IsAllowedRecoveryURL(playlistURL) || !isDoppioCDNHost(playlistURL) {
+			return fmt.Errorf("stripchat recovery: playlist_url host is not allowed")
+		}
+	} else {
+		playlistURL = selectBrowserPlaylistURL(filteredResources)
+	}
+	if playlistURL == "" {
+		return fmt.Errorf("stripchat recovery: no valid doppiocdn HLS playlist URL provided")
+	}
+
+	clean := BrowserRecoveryPayload{
+		Username:     username,
+		PlaylistURL:  playlistURL,
+		ResourceURLs: filteredResources,
+		PageTitle:    strings.TrimSpace(payload.PageTitle),
+	}
+
+	now := time.Now()
+	recoveryMu.Lock()
+	defer recoveryMu.Unlock()
+	if len(recoveryHints) >= maxRecoveryHintEntries {
+		var oldestKey string
+		var oldestTime time.Time
+		first := true
+		for k, v := range recoveryHints {
+			if first || v.createdAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = v.createdAt
+				first = false
+			}
+		}
+		if oldestKey != "" {
+			delete(recoveryHints, oldestKey)
+		}
+	}
+	recoveryHints[username] = recoveryHint{payload: clean, createdAt: now}
+	return nil
+}
+
+// GetBrowserRecovery returns a fresh (unexpired) recovery hint for username without removing it.
+func GetBrowserRecovery(username string) (BrowserRecoveryPayload, bool) {
+	key := strings.ToLower(strings.TrimSpace(username))
+	if key == "" {
+		return BrowserRecoveryPayload{}, false
+	}
+	now := time.Now()
+	recoveryMu.RLock()
+	hint, ok := recoveryHints[key]
+	recoveryMu.RUnlock()
+	if !ok || now.Sub(hint.createdAt) >= recoveryHintTTL {
+		return BrowserRecoveryPayload{}, false
+	}
+	return hint.payload, true
+}
+
+// ConsumeBrowserRecovery returns and deletes a fresh recovery hint for username.
+func ConsumeBrowserRecovery(username string) (BrowserRecoveryPayload, bool) {
+	key := strings.ToLower(strings.TrimSpace(username))
+	if key == "" {
+		return BrowserRecoveryPayload{}, false
+	}
+	now := time.Now()
+	recoveryMu.Lock()
+	defer recoveryMu.Unlock()
+	hint, ok := recoveryHints[key]
+	if !ok {
+		return BrowserRecoveryPayload{}, false
+	}
+	delete(recoveryHints, key)
+	if now.Sub(hint.createdAt) >= recoveryHintTTL {
+		return BrowserRecoveryPayload{}, false
+	}
+	return hint.payload, true
+}
+
+// ResetBrowserRecoveryCache clears all stored browser recovery hints and CDN host records.
+func ResetBrowserRecoveryCache() {
+	recoveryMu.Lock()
+	recoveryHints = make(map[string]recoveryHint)
+	recoveryMu.Unlock()
+	cdnCacheMu.Lock()
+	cdnCache = make(map[string]cdnHostRecord)
+	cdnCacheMu.Unlock()
+}
+
+// IsAllowedRecoveryURL enforces HTTPS and an explicit Stripchat ecosystem host allowlist.
+func IsAllowedRecoveryURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return false
+	}
+	return isAllowedSuffix(host, "stripchat.com") ||
+		isAllowedSuffix(host, "doppiocdn.com") ||
+		isAllowedSuffix(host, "doppiocdn.net") ||
+		isAllowedSuffix(host, "strpst.com")
+}
+
+func isDoppioCDNHost(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return isAllowedSuffix(host, "doppiocdn.com") || isAllowedSuffix(host, "doppiocdn.net")
+}
+
+func isAllowedSuffix(host, suffix string) bool {
+	return host == suffix || strings.HasSuffix(host, "."+suffix)
+}
+
+// RecordWorkingCDNHost remembers the last working doppiocdn host for a stream key.
+func RecordWorkingCDNHost(streamKey, rawURL string) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return
+	}
+	host := strings.ToLower(u.Hostname())
+	if !isAllowedSuffix(host, "doppiocdn.com") && !isAllowedSuffix(host, "doppiocdn.net") {
+		return
+	}
+	if streamKey == "" {
+		streamKey = u.Path
+	}
+	now := time.Now()
+	cdnCacheMu.Lock()
+	defer cdnCacheMu.Unlock()
+	if len(cdnCache) >= maxCDNFailoverEntries {
+		var oldestKey string
+		var oldestTime time.Time
+		first := true
+		for k, v := range cdnCache {
+			if first || v.lastUsed.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = v.lastUsed
+				first = false
+			}
+		}
+		if oldestKey != "" {
+			delete(cdnCache, oldestKey)
+		}
+	}
+	cdnCache[streamKey] = cdnHostRecord{host: host, savedAt: now, lastUsed: now}
+}
+
+// CandidateCDNURLs returns bounded alternate doppiocdn URLs for failover,
+// prioritizing the last known working host for streamKey when still fresh.
+// Non-doppiocdn URLs (such as Chaturbate mmcdn.com) are returned untouched.
+func CandidateCDNURLs(primaryURL, streamKey string) []string {
+	u, err := url.Parse(primaryURL)
+	if err != nil || u.Hostname() == "" {
+		return []string{primaryURL}
+	}
+	host := strings.ToLower(u.Hostname())
+	if !isAllowedSuffix(host, "doppiocdn.com") && !isAllowedSuffix(host, "doppiocdn.net") {
+		return []string{primaryURL}
+	}
+	if streamKey == "" {
+		streamKey = u.Path
+	}
+
+	var preferredHost string
+	cdnCacheMu.RLock()
+	if rec, ok := cdnCache[streamKey]; ok && time.Since(rec.savedAt) < cdnFailoverTTL {
+		preferredHost = rec.host
+	}
+	cdnCacheMu.RUnlock()
+
+	seen := make(map[string]bool)
+	out := make([]string, 0, 4)
+	addHost := func(h string) {
+		if h == "" {
+			return
+		}
+		clone := *u
+		clone.Host = h
+		s := clone.String()
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+
+	if preferredHost != "" {
+		addHost(preferredHost)
+	}
+	addHost(host)
+
+	// Toggle between .com and .net mirror on the same doppiocdn subdomain.
+	if strings.HasSuffix(host, ".doppiocdn.com") {
+		addHost(strings.TrimSuffix(host, ".doppiocdn.com") + ".doppiocdn.net")
+	} else if strings.HasSuffix(host, ".doppiocdn.net") {
+		addHost(strings.TrimSuffix(host, ".doppiocdn.net") + ".doppiocdn.com")
+	}
+
+	// Keep failover bounded (at most 3 candidates).
+	if len(out) > 3 {
+		out = out[:3]
+	}
+	return out
+}
 
 // mapGender converts Stripchat gender strings to the single-letter codes used
 // throughout the app ("f", "m", "c", "t").
@@ -87,8 +351,21 @@ func (s *Stripchat) FetchStream(ctx context.Context, req *internal.Req, username
 	info, err := fetchStreamViaLegacyAPI(ctx, req, username)
 	if err == nil ||
 		errors.Is(err, internal.ErrChannelOffline) ||
-		errors.Is(err, internal.ErrPrivateStream) {
+		errors.Is(err, internal.ErrPrivateStream) ||
+		errors.Is(err, internal.ErrGroupShow) ||
+		errors.Is(err, internal.ErrHiddenStream) {
 		return info, err
+	}
+
+	// Check if the user supplied an on-demand browser recovery hint (e.g. from Android WebView).
+	if hint, ok := ConsumeBrowserRecovery(username); ok {
+		recoveredInfo, recErr := buildStreamInfoFromRecoveryHint(ctx, hint, cfg)
+		if recErr == nil && recoveredInfo != nil {
+			if cfg.Debug {
+				fmt.Printf("[DEBUG] stripchat: using browser recovery hint for %s\n", username)
+			}
+			return recoveredInfo, nil
+		}
 	}
 
 	if cfg.BrowserMode == "off" {
@@ -105,8 +382,42 @@ func (s *Stripchat) FetchStream(ctx context.Context, req *internal.Req, username
 	return nil, err
 }
 
+func buildStreamInfoFromRecoveryHint(ctx context.Context, hint BrowserRecoveryPayload, cfg *entity.Config) (*site.StreamInfo, error) {
+	baseDomain := cfg.EffectiveStripchatDomain()
+	info := &site.StreamInfo{
+		HLSURL:       hint.PlaylistURL,
+		CDNReferer:   baseDomain,
+		MouflonPDKey: "auto",
+		RoomTitle:    hint.PageTitle,
+	}
+	populateBrowserMetadataFromResources(info, hint.ResourceURLs)
+	if cfg.StripchatPDKey != "" {
+		info.MouflonPDKey = cfg.StripchatPDKey
+		return info, nil
+	}
+
+	// Attempt to learn a scoped MOUFLON mask when both playlist and segment URLs are available.
+	if len(hint.ResourceURLs) > 0 {
+		if playlistBody, err := internal.NewMediaReqWithReferer(baseDomain, cfg).Get(ctx, hint.PlaylistURL); err == nil {
+			pkey := ParsePKeyFromURL(hint.PlaylistURL)
+			if pkey == "" {
+				pkey = ParsePKeyFromMaster(playlistBody)
+			}
+			scope := ScopeFromPlaylistURL(hint.PlaylistURL, pkey)
+			if learnBrowserDecryptMaskScoped(scope, playlistBody, hint.ResourceURLs, cfg) {
+				info.MouflonPDKey = "derived"
+			}
+		} else if cfg.Debug {
+			fmt.Printf("[DEBUG] stripchat recovery playlist prefetch failed for %s: %v\n", hint.Username, err)
+		}
+	}
+	return info, nil
+}
+
 func fetchStreamViaLegacyAPI(ctx context.Context, req *internal.Req, username string) (*site.StreamInfo, error) {
-	apiURL := fmt.Sprintf("https://stripchat.com/api/front/v2/models/username/%s/cam", username)
+	cfg := stripchatConfig(req)
+	baseDomain := strings.TrimRight(cfg.EffectiveStripchatDomain(), "/")
+	apiURL := fmt.Sprintf("%s/api/front/v2/models/username/%s/cam", baseDomain, url.PathEscape(username))
 
 	httpReq, cancel, err := req.CreateRequest(ctx, apiURL)
 	if err != nil {
@@ -115,8 +426,8 @@ func fetchStreamViaLegacyAPI(ctx context.Context, req *internal.Req, username st
 	defer cancel()
 
 	httpReq.Header.Set("Accept", "application/json, text/plain, */*")
-	httpReq.Header.Set("Origin", "https://stripchat.com")
-	httpReq.Header.Set("Referer", fmt.Sprintf("https://stripchat.com/%s", username))
+	httpReq.Header.Set("Origin", baseDomain)
+	httpReq.Header.Set("Referer", fmt.Sprintf("%s/%s", baseDomain, url.PathEscape(username)))
 	httpReq.Header.Set("Sec-Fetch-Dest", "empty")
 	httpReq.Header.Set("Sec-Fetch-Mode", "cors")
 	httpReq.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -126,27 +437,43 @@ func fetchStreamViaLegacyAPI(ctx context.Context, req *internal.Req, username st
 	if err != nil {
 		return nil, fmt.Errorf("stripchat: fetch cam: %w", err)
 	}
-	if body == "" {
-		internal.DumpParseFailure("stripchat cam response", body, stripchatConfig(req))
-		return nil, fmt.Errorf("stripchat: empty cam response")
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		internal.DumpParseFailure("stripchat cam response", body, cfg)
+		return nil, fmt.Errorf("stripchat: empty cam response: %w", internal.ErrHTTPBadStatus)
 	}
 
 	var resp camResponse
-	if err := json.Unmarshal([]byte(body), &resp); err != nil {
-		internal.DumpParseFailure("stripchat cam response", body, stripchatConfig(req))
+	if err := json.Unmarshal([]byte(trimmed), &resp); err != nil {
+		internal.DumpParseFailure("stripchat cam response", body, cfg)
+		lower := strings.ToLower(trimmed)
+		if strings.Contains(lower, "cf-browser-verification") || strings.Contains(lower, "just a moment") || strings.Contains(lower, "challenge-platform") {
+			return nil, fmt.Errorf("stripchat: Cloudflare challenge in cam response: %w", internal.ErrCloudflareBlocked)
+		}
 		return nil, fmt.Errorf("stripchat: parse cam response: %w", err)
 	}
-	return streamInfoFromCamResponse(resp)
+	return streamInfoFromCamResponseWithDomain(resp, cfg.EffectiveStripchatDomain())
 }
 
 func streamInfoFromCamResponse(resp camResponse) (*site.StreamInfo, error) {
+	return streamInfoFromCamResponseWithDomain(resp, "https://stripchat.com/")
+}
+
+func streamInfoFromCamResponseWithDomain(resp camResponse, baseDomain string) (*site.StreamInfo, error) {
+	if strings.TrimSpace(baseDomain) == "" {
+		baseDomain = "https://stripchat.com/"
+	}
+	if !strings.HasSuffix(baseDomain, "/") {
+		baseDomain += "/"
+	}
+
 	u := resp.User.User
 	info := &site.StreamInfo{
 		RoomTitle:        resp.Cam.Topic,
 		Gender:           mapGender(u.BroadcastGender),
 		NumViewers:       0,
 		SummaryCardImage: u.PreviewUrlThumbBig,
-		CDNReferer:       "https://stripchat.com/",
+		CDNReferer:       baseDomain,
 		MouflonPDKey:     "auto",
 	}
 
@@ -157,9 +484,21 @@ func streamInfoFromCamResponse(resp camResponse) (*site.StreamInfo, error) {
 		)
 	}
 
+	// Distinguish explicit room visibility states instead of collapsing everything to offline.
+	status := strings.ToLower(strings.TrimSpace(u.Status))
+	switch status {
+	case "private", "p2p", "virtualprivate", "cam2cam":
+		return info, internal.ErrPrivateStream
+	case "groupshow", "ticketshow":
+		return info, internal.ErrGroupShow
+	case "hidden", "banned":
+		return info, internal.ErrHiddenStream
+	case "offline", "off":
+		return info, internal.ErrChannelOffline
+	}
+
 	// Stripchat can report isOnline=false for rooms that are still publicly live.
-	// Treat an active public cam as online when either flag indicates liveness.
-	if (!u.IsOnline && !u.IsLive) || u.Status != "public" {
+	if (!u.IsOnline && !u.IsLive) || status != "public" {
 		return info, internal.ErrChannelOffline
 	}
 	if !resp.Cam.IsCamActive {
@@ -168,7 +507,7 @@ func streamInfoFromCamResponse(resp camResponse) (*site.StreamInfo, error) {
 
 	streamName := resp.Cam.StreamName
 	if streamName == "" {
-		return info, fmt.Errorf("stripchat: empty stream name in cam response")
+		return info, fmt.Errorf("stripchat: empty stream name in cam response: %w", internal.ErrPlaylistError)
 	}
 
 	if server, ok := resp.Cam.ViewServers["flashphoner-hls"]; ok && server != "" {
@@ -187,14 +526,15 @@ func streamInfoFromCamResponse(resp camResponse) (*site.StreamInfo, error) {
 
 func fetchStreamFromBrowserResources(ctx context.Context, username string, req *internal.Req) (*site.StreamInfo, error) {
 	cfg := stripchatConfig(req)
-	pageURL := fmt.Sprintf("https://stripchat.com/%s", username)
+	baseDomain := cfg.EffectiveStripchatDomain()
+	pageURL := fmt.Sprintf("%s%s", baseDomain, username)
 	resourceURLs, err := internal.BrowserResourceURLs(ctx, pageURL)
 	if err != nil {
 		return nil, fmt.Errorf("stripchat: browser resource scan: %w", err)
 	}
 
 	info := &site.StreamInfo{
-		CDNReferer:   "https://stripchat.com/",
+		CDNReferer:   baseDomain,
 		MouflonPDKey: "auto",
 	}
 	populateBrowserMetadataFromResources(info, resourceURLs)
@@ -211,17 +551,19 @@ func fetchStreamFromBrowserResources(ctx context.Context, username string, req *
 
 	info.HLSURL = playlistURL
 
-	if playlistBody, err := internal.NewMediaReqWithReferer("https://stripchat.com/", cfg).Get(ctx, playlistURL); err == nil {
-		if learnBrowserDecryptMask(playlistBody, resourceURLs, cfg) {
+	if playlistBody, err := internal.NewMediaReqWithReferer(baseDomain, cfg).Get(ctx, playlistURL); err == nil {
+		pkey := ParsePKeyFromURL(playlistURL)
+		if pkey == "" {
+			pkey = ParsePKeyFromMaster(playlistBody)
+		}
+		scope := ScopeFromPlaylistURL(playlistURL, pkey)
+		if learnBrowserDecryptMaskScoped(scope, playlistBody, resourceURLs, cfg) {
 			info.MouflonPDKey = "derived"
 		}
 	} else if cfg.Debug {
 		fmt.Printf("[DEBUG] stripchat browser playlist prefetch failed for %s: %v\n", username, err)
 	}
 
-	if cfg.Debug {
-		fmt.Printf("[DEBUG] stripchat browser playlist for %s: %s\n", username, playlistURL)
-	}
 	return info, nil
 }
 
@@ -284,6 +626,10 @@ func scoreBrowserPlaylistURL(rawURL string) int {
 }
 
 func learnBrowserDecryptMask(playlistBody string, resourceURLs []string, config ...*entity.Config) bool {
+	return learnBrowserDecryptMaskScoped("default", playlistBody, resourceURLs, mouflonConfig(config))
+}
+
+func learnBrowserDecryptMaskScoped(scope, playlistBody string, resourceURLs []string, cfg *entity.Config) bool {
 	for _, line := range strings.Split(playlistBody, "\n") {
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "#EXT-X-MOUFLON:URI:") {
@@ -294,7 +640,9 @@ func learnBrowserDecryptMask(playlistBody string, resourceURLs []string, config 
 		if resolvedURI == "" {
 			continue
 		}
-		return LearnDecryptMaskFromPair(encryptedURI, resolvedURI, config...)
+		if LearnDecryptMaskFromPairScoped(scope, encryptedURI, resolvedURI, cfg) {
+			return true
+		}
 	}
 	return false
 }

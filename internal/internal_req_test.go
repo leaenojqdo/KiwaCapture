@@ -60,3 +60,161 @@ func TestReqUsesInjectedConfigWithoutGlobalConfig(t *testing.T) {
 		t.Fatalf("Referer = %q, want derived channel referer", got)
 	}
 }
+
+func TestPerServiceCookieAndUserAgentIsolation(t *testing.T) {
+	cfg := &entity.Config{
+		Domain:              "https://chaturbate.com/",
+		Cookies:             "cb_legacy=legacy-secret",
+		UserAgent:           "CB-Legacy-UA",
+		ChaturbateCookies:   "cb_session=cb-secret",
+		ChaturbateUserAgent: "CB-UA",
+		StripchatCookies:    "sc_session=sc-secret",
+		StripchatUserAgent:  "SC-UA",
+		StripchatDomain:     "https://stripchat.com/",
+	}
+
+	// Chaturbate request gets only Chaturbate cookie and UA.
+	cbReq := NewServiceReq("chaturbate", cfg)
+	r1, c1, err := cbReq.CreateRequest(context.Background(), "https://chaturbate.com/api/chatvideocontext/demo/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c1()
+	if got := r1.Header.Get("Cookie"); got != "cb_session=cb-secret" {
+		t.Fatalf("CB Cookie = %q, want cb_session=cb-secret", got)
+	}
+	if got := r1.Header.Get("User-Agent"); got != "CB-UA" {
+		t.Fatalf("CB UA = %q, want CB-UA", got)
+	}
+
+	// Stripchat request gets only Stripchat cookie and UA (never Chaturbate cookies).
+	scReq := NewServiceReq("stripchat", cfg)
+	r2, c2, err := scReq.CreateRequest(context.Background(), "https://stripchat.com/api/front/v2/models/username/demo/cam")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2()
+	if got := r2.Header.Get("Cookie"); got != "sc_session=sc-secret" {
+		t.Fatalf("SC Cookie = %q, want sc_session=sc-secret", got)
+	}
+	if got := r2.Header.Get("User-Agent"); got != "SC-UA" {
+		t.Fatalf("SC UA = %q, want SC-UA", got)
+	}
+
+	// Chaturbate client must NOT send Chaturbate cookies to Stripchat even if URL targets stripchat.com.
+	r3, c3, err := cbReq.CreateRequest(context.Background(), "https://stripchat.com/api/front/v2/models/username/demo/cam")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c3()
+	if got := r3.Header.Get("Cookie"); got != "" {
+		t.Fatalf("cross-site Cookie leak to stripchat.com: %q", got)
+	}
+
+	// Stripchat client must NOT send Stripchat cookies to Chaturbate.
+	r4, c4, err := scReq.CreateRequest(context.Background(), "https://chaturbate.com/api/chatvideocontext/demo/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c4()
+	if got := r4.Header.Get("Cookie"); got != "" {
+		t.Fatalf("cross-site Cookie leak to chaturbate.com: %q", got)
+	}
+
+	// Media CDN requests must NEVER carry session cookies.
+	mediaReq := NewMediaReqWithReferer("https://stripchat.com/", cfg)
+	r5, c5, err := mediaReq.CreateRequest(context.Background(), "https://edge-hls.doppiocdn.net/hls/123/master.m3u8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c5()
+	if got := r5.Header.Get("Cookie"); got != "" {
+		t.Fatalf("CDN request leaked Cookie: %q", got)
+	}
+	if got := r5.Header.Get("User-Agent"); got != "SC-UA" {
+		t.Fatalf("SC media UA = %q, want SC-UA", got)
+	}
+}
+
+func TestStripchatDoesNotInheritLegacyChaturbateCookies(t *testing.T) {
+	cfg := &entity.Config{
+		Domain:  "https://chaturbate.com/",
+		Cookies: "cb_legacy=only-for-cb",
+	}
+	scReq := NewServiceReq("stripchat", cfg)
+	r, c, err := scReq.CreateRequest(context.Background(), "https://stripchat.com/api/front/v2/models/username/demo/cam")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c()
+	if got := r.Header.Get("Cookie"); got != "" {
+		t.Fatalf("Stripchat inherited legacy Chaturbate cookie: %q", got)
+	}
+}
+
+func TestHTTPStatusClassification(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{"unauthorized", http.StatusUnauthorized, "login required", ErrHTTPUnauthorized},
+		{"forbidden", http.StatusForbidden, "denied", ErrHTTPForbidden},
+		{"not found", http.StatusNotFound, "missing", ErrNotFound},
+		{"rate limited", http.StatusTooManyRequests, "slow down", ErrHTTPRateLimited},
+		{"server error", http.StatusBadGateway, "bad gateway", ErrHTTPServerError},
+		{"cloudflare challenge", http.StatusForbidden, "<html><title>Just a moment...</title></html>", ErrCloudflareBlocked},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			req := &Req{client: srv.Client()}
+			if _, err := req.GetBytes(context.Background(), srv.URL); !errors.Is(err, tc.want) {
+				t.Fatalf("status %d err = %v, want %v", tc.status, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestClassifyNetError(t *testing.T) {
+	if !errors.Is(ClassifyNetError(context.DeadlineExceeded), ErrTimeout) {
+		t.Fatal("expected DeadlineExceeded to classify as ErrTimeout")
+	}
+	if !errors.Is(ClassifyNetError(errors.New("x509: certificate signed by unknown authority")), ErrTLSError) {
+		t.Fatal("expected x509 error to classify as ErrTLSError")
+	}
+	if !errors.Is(ClassifyNetError(context.Canceled), context.Canceled) {
+		t.Fatal("expected context.Canceled to stay unwrapped")
+	}
+}
+
+func TestSafeCheckRedirectStripsCookiesAcrossHosts(t *testing.T) {
+	prev, err := http.NewRequest(http.MethodGet, "https://stripchat.com/api/test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := http.NewRequest(http.MethodGet, "https://other.example.net/login", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Header.Set("Cookie", "sc_session=secret")
+	next.Header.Set("Authorization", "Bearer secret")
+
+	if err := safeCheckRedirect(next, []*http.Request{prev}); err != nil {
+		t.Fatalf("unexpected redirect error: %v", err)
+	}
+	if got := next.Header.Get("Cookie"); got != "" {
+		t.Fatalf("redirect leaked Cookie: %q", got)
+	}
+	if got := next.Header.Get("Authorization"); got != "" {
+		t.Fatalf("redirect leaked Authorization: %q", got)
+	}
+}
+

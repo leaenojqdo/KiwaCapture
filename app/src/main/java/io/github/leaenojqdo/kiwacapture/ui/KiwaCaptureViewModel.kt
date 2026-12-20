@@ -24,9 +24,12 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 data class SecretsStatusUi(
-    val hasCookies: Boolean = false,
+    val hasChaturbateCookies: Boolean = false,
+    val hasStripchatCookies: Boolean = false,
     val hasStripchatPdKey: Boolean = false
-)
+) {
+    val hasCookies: Boolean get() = hasChaturbateCookies
+}
 
 data class KiwaUiState(
     val channels: List<ChannelConfig> = emptyList(),
@@ -46,12 +49,7 @@ class KiwaCaptureViewModel(application: Application) : AndroidViewModel(applicat
     private val settingsRepo = app.settingsRepository
     private val secretStore = app.secretStore
 
-    private val _secretsStatus = MutableStateFlow(
-        SecretsStatusUi(
-            hasCookies = secretStore.hasCookies(),
-            hasStripchatPdKey = secretStore.hasStripchatPdKey()
-        )
-    )
+    private val _secretsStatus = MutableStateFlow(readSecretsStatus())
     private val _batteryUnrestricted = MutableStateFlow(
         BatteryOptimizationHelper.isIgnoringOptimizations(application)
     )
@@ -84,6 +82,12 @@ class KiwaCaptureViewModel(application: Application) : AndroidViewModel(applicat
         initialValue = KiwaUiState(
             batteryUnrestricted = BatteryOptimizationHelper.isIgnoringOptimizations(application)
         )
+    )
+
+    private fun readSecretsStatus(): SecretsStatusUi = SecretsStatusUi(
+        hasChaturbateCookies = secretStore.hasChaturbateCookies(),
+        hasStripchatCookies = secretStore.hasStripchatCookies(),
+        hasStripchatPdKey = secretStore.hasStripchatPdKey()
     )
 
     fun startService() {
@@ -181,6 +185,31 @@ class KiwaCaptureViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun submitStripchatRecovery(
+        channelId: String,
+        username: String,
+        playlistUrl: String,
+        resourceUrls: List<String>,
+        pageTitle: String
+    ) {
+        viewModelScope.launch {
+            coordinator.submitStripchatBrowserRecovery(
+                channelId = channelId,
+                username = username,
+                playlistUrl = playlistUrl,
+                resourceUrls = resourceUrls,
+                pageTitle = pageTitle
+            ).fold(
+                onSuccess = {
+                    _snackbarMessage.value = "Recuperación Stripchat enviada para $username."
+                },
+                onFailure = {
+                    _snackbarMessage.value = it.message ?: "No se pudo enviar la recuperación."
+                }
+            )
+        }
+    }
+
     fun exportStagedFile(entry: StagedFileEntry) {
         viewModelScope.launch {
             coordinator.exportStagedFile(entry).fold(
@@ -238,23 +267,26 @@ class KiwaCaptureViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun saveSecrets(cookies: String, stripchatPdKey: String) {
+    fun saveSecrets(
+        chaturbateCookies: String,
+        stripchatCookies: String,
+        stripchatPdKey: String
+    ) {
+        val current = secretStore.loadSecrets()
         secretStore.saveSecrets(
             EngineSecrets(
-                cookies = cookies.trim(),
-                stripchatPdKey = stripchatPdKey.trim()
+                cookies = chaturbateCookies.trim().ifBlank { current.cookies },
+                stripchatCookies = stripchatCookies.trim().ifBlank { current.stripchatCookies },
+                stripchatPdKey = stripchatPdKey.trim().ifBlank { current.stripchatPdKey }
             )
         )
-        _secretsStatus.value = SecretsStatusUi(
-            hasCookies = secretStore.hasCookies(),
-            hasStripchatPdKey = secretStore.hasStripchatPdKey()
-        )
-        _snackbarMessage.value = "Credenciales cifradas guardadas con Android Keystore."
+        _secretsStatus.value = readSecretsStatus()
+        _snackbarMessage.value = "Credenciales cifradas por servicio guardadas con Android Keystore."
     }
 
     fun clearSecrets() {
         secretStore.clearSecrets()
-        _secretsStatus.value = SecretsStatusUi(false, false)
+        _secretsStatus.value = SecretsStatusUi()
         _snackbarMessage.value = "Credenciales cifradas eliminadas."
     }
 

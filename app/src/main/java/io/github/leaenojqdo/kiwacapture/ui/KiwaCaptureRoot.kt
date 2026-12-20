@@ -209,7 +209,8 @@ fun KiwaCaptureRoot(viewModel: KiwaCaptureViewModel) {
                                         onAddChannel = viewModel::addChannel,
                                         onUpdateChannel = viewModel::updateChannel,
                                         onToggleEnabled = viewModel::setChannelEnabled,
-                                        onRemoveChannel = viewModel::removeChannel
+                                        onRemoveChannel = viewModel::removeChannel,
+                                        onRecoverStripchat = viewModel::submitStripchatRecovery
                                     )
                                 }
                                 composable(KiwaDestination.RECORDINGS.route) {

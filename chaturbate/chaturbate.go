@@ -413,20 +413,44 @@ func FetchPlaylist(ctx context.Context, hlsSource string, resolution, framerate 
 	} else {
 		client = internal.NewMediaReq(cfg)
 	}
-	resp, err := client.Get(ctx, hlsSource)
+	var (
+		resp        string
+		err         error
+		resolvedHLS = hlsSource
+	)
+	candidates := stripchat.CandidateCDNURLs(hlsSource, "")
+	for i, candidate := range candidates {
+		resp, err = client.Get(ctx, candidate)
+		if err == nil {
+			resolvedHLS = candidate
+			if len(candidates) > 1 {
+				stripchat.RecordWorkingCDNHost("", candidate)
+			}
+			break
+		}
+		if i == len(candidates)-1 || errors.Is(err, context.Canceled) || errors.Is(err, internal.ErrCloudflareBlocked) || errors.Is(err, internal.ErrHTTPUnauthorized) || errors.Is(err, internal.ErrTLSError) {
+			break
+		}
+	}
 	if err != nil {
+		if len(candidates) > 1 {
+			return nil, fmt.Errorf("failed to fetch HLS source: %w: %v", internal.ErrCDNError, err)
+		}
 		return nil, fmt.Errorf("failed to fetch HLS source: %w", err)
 	}
 
 	if cfg.Debug {
-		fmt.Printf("[DEBUG] master playlist response for %s:\n%s\n", hlsSource, resp)
+		fmt.Printf("[DEBUG] master playlist response for %s:\n%s\n", resolvedHLS, resp)
 	}
 
 	// Extract Stripchat's custom MOUFLON tag which carries the CDN pkey.
 	// Format: #EXT-X-MOUFLON:PSCH:v2:{pkey}
 	// The variant URLs in the master omit the pkey; it must be appended when fetching.
-	var mouflonSuffix string
-	pkey := stripchat.ParsePKeyFromURL(hlsSource)
+	var (
+		mouflonSuffix string
+		mouflonScope  string
+	)
+	pkey := stripchat.ParsePKeyFromURL(resolvedHLS)
 	if pkey == "" {
 		pkey = stripchat.ParsePKeyFromMaster(resp)
 	}
@@ -438,25 +462,26 @@ func FetchPlaylist(ctx context.Context, hlsSource string, resolution, framerate 
 
 		// Build the query suffix needed for variant playlist URLs.
 		mouflonSuffix = fmt.Sprintf("&psch=v2&pkey=%s", pkey)
+		mouflonScope = stripchat.ScopeFromPlaylistURL(resolvedHLS, pkey)
 
-		// Resolve the actual decryption key (pdkey) from the pkey.
+		// Resolve the actual decryption key (pdkey) scoped to this playlist.
 		if mouflonPDKey == "auto" {
-			mouflonPDKey = stripchat.ResolvePDKey(ctx, pkey, cfg)
+			mouflonPDKey = stripchat.ResolvePDKeyScoped(ctx, mouflonScope, pkey, cfg)
 			if mouflonPDKey == "pending" {
 				if cfg.Debug {
 					fmt.Println("[DEBUG] mouflon: candidate keys extracted; will test against first encrypted segment")
 				}
 			} else if mouflonPDKey != "" {
 				if cfg.Debug {
-					fmt.Printf("[DEBUG] mouflon: pdkey resolved for pkey=%s (%d chars)\n", pkey, len(mouflonPDKey))
+					fmt.Printf("[DEBUG] mouflon: pdkey resolved for scoped playlist (%d chars)\n", len(mouflonPDKey))
 				}
 			} else {
-				fmt.Printf("[WARN] mouflon: no pdkey for pkey=%s; segments will 404. Use --stripchat-pdkey to set manually.\n", pkey)
+				fmt.Println("[WARN] mouflon: no pdkey resolved for playlist; segments may fail until key or browser recovery is supplied.")
 			}
 		}
 	}
 
-	playlist, err := ParsePlaylist(resp, hlsSource, resolution, framerate, cfg.Debug)
+	playlist, err := ParsePlaylist(resp, resolvedHLS, resolution, framerate, cfg.Debug)
 	if err != nil {
 		return nil, err
 	}
@@ -470,6 +495,7 @@ func FetchPlaylist(ctx context.Context, hlsSource string, resolution, framerate 
 	}
 	playlist.Client = client
 	playlist.MouflonPDKey = mouflonPDKey
+	playlist.MouflonScope = mouflonScope
 	playlist.Config = cfg
 	playlist.Debug = cfg.Debug
 	return playlist, nil
@@ -528,6 +554,7 @@ type Playlist struct {
 	FileExt          string        // ".ts" for legacy HLS, ".mp4" for LL-HLS fMP4
 	Client           *internal.Req // reuse the same client that fetched the master playlist
 	MouflonPDKey     string        // Stripchat MOUFLON v2 decryption key; empty for Chaturbate
+	MouflonScope     string        // scoped cache key for concurrent Stripchat channels
 	Config           *entity.Config
 	Debug            bool
 }
@@ -684,9 +711,14 @@ func safeDecodeFrom(r io.Reader) (pl m3u8.Playlist, listType m3u8.ListType, err 
 // If pdkey is "pending", the first encrypted URI is used to brute-force the
 // correct key from candidate strings extracted from the player JS.
 func decodeMouflon(resp, pdkey string, config ...*entity.Config) string {
+	decoded, _ := decodeMouflonScoped("default", resp, pdkey, config...)
+	return decoded
+}
+
+func decodeMouflonScoped(scope, resp, pdkey string, config ...*entity.Config) (string, error) {
 	cfg := configForPlaylist(config)
 	if !strings.Contains(resp, "#EXT-X-MOUFLON:URI:") {
-		return resp
+		return resp, nil
 	}
 
 	// If pdkey is "pending", try to find the working key from candidates
@@ -696,7 +728,7 @@ func decodeMouflon(resp, pdkey string, config ...*entity.Config) string {
 			trimmed := strings.TrimRight(line, "\r")
 			if strings.HasPrefix(trimmed, "#EXT-X-MOUFLON:URI:") {
 				sampleURI := strings.TrimPrefix(trimmed, "#EXT-X-MOUFLON:URI:")
-				found := stripchat.TryFindWorkingKey(sampleURI, config...)
+				found := stripchat.TryFindWorkingKeyScoped(scope, sampleURI, config...)
 				if found != "" {
 					pdkey = found
 				} else {
@@ -710,19 +742,23 @@ func decodeMouflon(resp, pdkey string, config ...*entity.Config) string {
 	lines := strings.Split(resp, "\n")
 	out := make([]string, 0, len(lines))
 	var pendingURI string
+	var decryptErr error
 	for _, line := range lines {
 		trimmed := strings.TrimRight(line, "\r")
 		if strings.HasPrefix(trimmed, "#EXT-X-MOUFLON:URI:") {
 			uri := strings.TrimPrefix(trimmed, "#EXT-X-MOUFLON:URI:")
 			if pdkey != "" {
-				decrypted, err := stripchat.DecryptMouflonURI(uri, pdkey, config...)
+				decrypted, err := stripchat.DecryptMouflonURIScoped(scope, uri, pdkey, config...)
 				if err != nil {
+					decryptErr = err
 					if cfg.Debug {
 						fmt.Printf("[DEBUG] mouflon decrypt failed for URI: %v\n", err)
 					}
 				} else {
 					uri = decrypted
 				}
+			} else if decryptErr == nil {
+				decryptErr = fmt.Errorf("missing working MOUFLON pdkey: %w", internal.ErrMouflonDecrypt)
 			}
 			pendingURI = uri
 			continue // drop the MOUFLON tag line entirely
@@ -734,7 +770,7 @@ func decodeMouflon(resp, pdkey string, config ...*entity.Config) string {
 		}
 		out = append(out, trimmed)
 	}
-	return strings.Join(out, "\n")
+	return strings.Join(out, "\n"), decryptErr
 }
 
 // normalizeM3U8 fixes non-standard #EXTINF lines that lack a trailing comma,
@@ -797,7 +833,14 @@ func (p *Playlist) watchVideoOnlySegments(ctx context.Context, handler WatchHand
 			<-time.After(2 * time.Second)
 			continue
 		}
-		pl, _, err := safeDecodeFrom(strings.NewReader(normalizeM3U8(decodeMouflon(resp, p.MouflonPDKey, p.Config))))
+		decodedBody, mouflonErr := decodeMouflonScoped(p.MouflonScope, resp, p.MouflonPDKey, p.Config)
+		if mouflonErr != nil {
+			if p.MouflonPDKey != "" && p.MouflonPDKey != "pending" {
+				stripchat.MarkMouflonKeyRejected(p.MouflonScope, p.MouflonPDKey)
+			}
+			return fmt.Errorf("decode mouflon playlist: %w", mouflonErr)
+		}
+		pl, _, err := safeDecodeFrom(strings.NewReader(normalizeM3U8(decodedBody)))
 		if err != nil {
 			if p.Debug {
 				fmt.Printf("[DEBUG] variant playlist parse failed: %v\n", err)
@@ -1001,7 +1044,14 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 			<-time.After(2 * time.Second)
 			continue
 		}
-		vpl, _, err := safeDecodeFrom(strings.NewReader(normalizeM3U8(decodeMouflon(videoResp, p.MouflonPDKey, p.Config))))
+		decodedVideo, mouflonErr := decodeMouflonScoped(p.MouflonScope, videoResp, p.MouflonPDKey, p.Config)
+		if mouflonErr != nil {
+			if p.MouflonPDKey != "" && p.MouflonPDKey != "pending" {
+				stripchat.MarkMouflonKeyRejected(p.MouflonScope, p.MouflonPDKey)
+			}
+			return fmt.Errorf("decode mouflon video playlist: %w", mouflonErr)
+		}
+		vpl, _, err := safeDecodeFrom(strings.NewReader(normalizeM3U8(decodedVideo)))
 		if err != nil {
 			if p.Debug {
 				fmt.Printf("[DEBUG] muxed: video playlist parse failed: %v\n", err)
@@ -1026,7 +1076,14 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 			<-time.After(2 * time.Second)
 			continue
 		}
-		apl, _, err := safeDecodeFrom(strings.NewReader(normalizeM3U8(decodeMouflon(audioResp, p.MouflonPDKey, p.Config))))
+		decodedAudio, mouflonErr := decodeMouflonScoped(p.MouflonScope, audioResp, p.MouflonPDKey, p.Config)
+		if mouflonErr != nil {
+			if p.MouflonPDKey != "" && p.MouflonPDKey != "pending" {
+				stripchat.MarkMouflonKeyRejected(p.MouflonScope, p.MouflonPDKey)
+			}
+			return fmt.Errorf("decode mouflon audio playlist: %w", mouflonErr)
+		}
+		apl, _, err := safeDecodeFrom(strings.NewReader(normalizeM3U8(decodedAudio)))
 		if err != nil {
 			if p.Debug {
 				fmt.Printf("[DEBUG] muxed: audio playlist parse failed: %v\n", err)

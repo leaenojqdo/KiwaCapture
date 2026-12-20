@@ -80,16 +80,21 @@ type channelSnapshot struct {
 // Engine owns one isolated recording runtime. Android should create one instance
 // per application process and persist channel configuration in its native store.
 type engineConfig struct {
-	RecordingRoot string `json:"recording_root"`
-	Domain string `json:"domain"`
-	Interval int `json:"interval"`
-	Framerate int `json:"framerate"`
-	Resolution int `json:"resolution"`
-	Cookies string `json:"cookies"`
-	UserAgent string `json:"user_agent"`
-	Debug bool `json:"debug"`
-	StripchatPDKey string `json:"stripchat_pd_key"`
-	NotifyStreamOnline bool `json:"notify_stream_online"`
+	RecordingRoot       string `json:"recording_root"`
+	Domain              string `json:"domain"`
+	Interval            int    `json:"interval"`
+	Framerate           int    `json:"framerate"`
+	Resolution          int    `json:"resolution"`
+	Cookies             string `json:"cookies"`
+	UserAgent           string `json:"user_agent"`
+	ChaturbateCookies   string `json:"chaturbate_cookies"`
+	ChaturbateUserAgent string `json:"chaturbate_user_agent"`
+	StripchatCookies    string `json:"stripchat_cookies"`
+	StripchatUserAgent  string `json:"stripchat_user_agent"`
+	StripchatDomain     string `json:"stripchat_domain"`
+	Debug               bool   `json:"debug"`
+	StripchatPDKey      string `json:"stripchat_pd_key"`
+	NotifyStreamOnline  bool   `json:"notify_stream_online"`
 }
 
 type Engine struct {
@@ -112,16 +117,21 @@ func NewEngine(configJSON string) (*Engine, error) {
 		}
 	}
 	cfg := entity.Config{
-		RecordingRoot: input.RecordingRoot,
-		Domain: input.Domain,
-		Interval: input.Interval,
-		Framerate: input.Framerate,
-		Resolution: input.Resolution,
-		Cookies: input.Cookies,
-		UserAgent: input.UserAgent,
-		Debug: input.Debug,
-		StripchatPDKey: input.StripchatPDKey,
-		NotifyStreamOnline: input.NotifyStreamOnline,
+		RecordingRoot:       input.RecordingRoot,
+		Domain:              input.Domain,
+		Interval:            input.Interval,
+		Framerate:           input.Framerate,
+		Resolution:          input.Resolution,
+		Cookies:             input.Cookies,
+		UserAgent:           input.UserAgent,
+		ChaturbateCookies:   input.ChaturbateCookies,
+		ChaturbateUserAgent: input.ChaturbateUserAgent,
+		StripchatCookies:    input.StripchatCookies,
+		StripchatUserAgent:  input.StripchatUserAgent,
+		StripchatDomain:     input.StripchatDomain,
+		Debug:               input.Debug,
+		StripchatPDKey:      input.StripchatPDKey,
+		NotifyStreamOnline:  input.NotifyStreamOnline,
 	}
 	engineInstanceMu.Lock()
 	if engineInstanceActive {
@@ -183,8 +193,14 @@ func NewEngine(configJSON string) (*Engine, error) {
 	cfg.CompletedDir = completedDir
 	cfg.Pattern = filepath.Join(root, "{{.Username}}_{{.Year}}-{{.Month}}-{{.Day}}_{{.Hour}}-{{.Minute}}-{{.Second}}{{if .Sequence}}_{{.Sequence}}{{end}}")
 
+	if strings.TrimSpace(cfg.StripchatDomain) == "" {
+		cfg.StripchatDomain = "https://stripchat.com/"
+	} else if !strings.HasSuffix(cfg.StripchatDomain, "/") {
+		cfg.StripchatDomain += "/"
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stripchat.ResetPDKeyCache()
+	stripchat.ResetBrowserRecoveryCache()
 	e := &Engine{
 		config: &cfg,
 		ctx: ctx,
@@ -370,6 +386,53 @@ func (e *Engine) RemoveChannel(channelID string) error {
 	return nil
 }
 
+// SubmitBrowserRecoveryJSON accepts an on-demand Stripchat browser recovery
+// payload from the Android WebView bridge. Only validated HTTPS Stripchat /
+// doppiocdn / strpst URLs are stored, and Chaturbate channels are untouched.
+func (e *Engine) SubmitBrowserRecoveryJSON(recoveryJSON string) error {
+	e.mu.RLock()
+	closed := e.closed
+	e.mu.RUnlock()
+	if closed {
+		return errClosed
+	}
+
+	var payload struct {
+		ChannelID    string   `json:"channel_id"`
+		Site         string   `json:"site"`
+		Username     string   `json:"username"`
+		PlaylistURL  string   `json:"playlist_url"`
+		ResourceURLs []string `json:"resource_urls"`
+		PageTitle    string   `json:"page_title"`
+	}
+	if err := json.Unmarshal([]byte(recoveryJSON), &payload); err != nil {
+		return fmt.Errorf("decode browser recovery payload: %w", err)
+	}
+	site := entity.NormalizeSite(payload.Site)
+	if site != "stripchat" {
+		return fmt.Errorf("browser recovery is only supported for stripchat channels")
+	}
+	username := strings.TrimSpace(payload.Username)
+	if username == "" && strings.HasPrefix(payload.ChannelID, "stripchat__") {
+		username = strings.TrimPrefix(payload.ChannelID, "stripchat__")
+	}
+	if err := stripchat.SubmitBrowserRecovery(stripchat.BrowserRecoveryPayload{
+		Username:     username,
+		PlaylistURL:  payload.PlaylistURL,
+		ResourceURLs: payload.ResourceURLs,
+		PageTitle:    payload.PageTitle,
+	}); err != nil {
+		return err
+	}
+	e.mu.RLock()
+	ch := e.channels[entity.ChannelID("stripchat", username)]
+	e.mu.RUnlock()
+	if ch != nil {
+		ch.Info("received validated Stripchat browser recovery hint")
+	}
+	return nil
+}
+
 func (e *Engine) GetSnapshotJSON() string {
 	e.mu.RLock()
 	if e.closed {
@@ -535,6 +598,7 @@ func (e *Engine) Close() error {
 	e.mu.Unlock()
 	for _, ch := range channels { ch.Stop() }
 	stripchat.ResetPDKeyCache()
+	stripchat.ResetBrowserRecoveryCache()
 	engineInstanceMu.Lock()
 	engineInstanceActive = false
 	engineInstanceMu.Unlock()

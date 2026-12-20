@@ -122,6 +122,11 @@ type Config struct {
 	Cookies             string
 	UserAgent           string
 	Domain              string
+	ChaturbateCookies   string `json:"chaturbate_cookies,omitempty"`
+	ChaturbateUserAgent string `json:"chaturbate_user_agent,omitempty"`
+	StripchatCookies    string `json:"stripchat_cookies,omitempty"`
+	StripchatUserAgent  string `json:"stripchat_user_agent,omitempty"`
+	StripchatDomain     string `json:"stripchat_domain,omitempty"`
 	RecordingRoot       string `json:"recording_root,omitempty"` // private staging root supplied by the host platform
 	CompletedDir        string
 	FinalizeMode        string
@@ -154,3 +159,69 @@ type Config struct {
 	NotifyStreamOnline  bool
 	StripchatPDKey      string // MOUFLON v2 decryption key; auto-extracted or manual override
 }
+
+// EffectiveChaturbateDomain returns the normalized Chaturbate base URL.
+func (c *Config) EffectiveChaturbateDomain() string {
+	if c == nil || strings.TrimSpace(c.Domain) == "" {
+		return "https://chaturbate.com/"
+	}
+	d := strings.TrimSpace(c.Domain)
+	if !strings.HasSuffix(d, "/") {
+		d += "/"
+	}
+	return d
+}
+
+// EffectiveStripchatDomain returns the normalized Stripchat base URL.
+func (c *Config) EffectiveStripchatDomain() string {
+	if c == nil || strings.TrimSpace(c.StripchatDomain) == "" {
+		return "https://stripchat.com/"
+	}
+	d := strings.TrimSpace(c.StripchatDomain)
+	if !strings.HasSuffix(d, "/") {
+		d += "/"
+	}
+	return d
+}
+
+// EffectiveChaturbateCookies returns Chaturbate-specific cookies, falling back
+// to the legacy Cookies field for backward compatibility.
+func (c *Config) EffectiveChaturbateCookies() string {
+	if c == nil {
+		return ""
+	}
+	if strings.TrimSpace(c.ChaturbateCookies) != "" {
+		return c.ChaturbateCookies
+	}
+	return c.Cookies
+}
+
+// EffectiveChaturbateUserAgent returns the Chaturbate-specific User-Agent,
+// falling back to the legacy UserAgent field for backward compatibility.
+func (c *Config) EffectiveChaturbateUserAgent() string {
+	if c == nil {
+		return ""
+	}
+	if strings.TrimSpace(c.ChaturbateUserAgent) != "" {
+		return c.ChaturbateUserAgent
+	}
+	return c.UserAgent
+}
+
+// EffectiveStripchatCookies returns only Stripchat-specific cookies. It never
+// falls back to legacy Chaturbate Cookies so sessions cannot leak across sites.
+func (c *Config) EffectiveStripchatCookies() string {
+	if c == nil {
+		return ""
+	}
+	return c.StripchatCookies
+}
+
+// EffectiveStripchatUserAgent returns only the Stripchat-specific User-Agent.
+func (c *Config) EffectiveStripchatUserAgent() string {
+	if c == nil {
+		return ""
+	}
+	return c.StripchatUserAgent
+}
+

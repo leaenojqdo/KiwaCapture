@@ -80,4 +80,13 @@
     <string name="cd_site_badge">Plataforma %1$s</string>
     <string name="cd_engine_toggle">Control del servicio de grabación</string>
     <string name="cd_filter_logs">Filtrar nivel de actividad</string>
+    <string name="cd_stripchat_recovery">Recuperar playlist de Stripchat para %1$s</string>
+
+    <!-- Isolated profiles & Stripchat recovery -->
+    <string name="profile_chaturbate_title">Perfil Chaturbate</string>
+    <string name="profile_stripchat_title">Perfil Stripchat</string>
+    <string name="profile_isolation_note">Las cookies y el User-Agent de cada sitio se mantienen estrictamente separados y nunca se envían a CDNs ni al otro servicio.</string>
+    <string name="stripchat_recovery_title">Recuperación Stripchat · %1$s</string>
+    <string name="stripchat_recovery_firefox_notice">WebView aislado bajo demanda: no comparte automáticamente cookies ni sesiones con Firefox y se destruye al cerrar. Cloudflare puede seguir pidiendo verificación.</string>
+    <string name="stripchat_recovery_send">Enviar al motor</string>
 </resources>
