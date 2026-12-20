@@ -1,0 +1,57 @@
+package channel
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil { t.Fatal(err) }
+}
+
+func readTestFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil { t.Fatal(err) }
+	return string(b)
+}
+
+func TestReplaceFilePreservingOriginalReplacesExistingOutput(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "recording.finalizing.mp4")
+	target := filepath.Join(dir, "recording.mp4")
+	writeTestFile(t, source, "processed media")
+	writeTestFile(t, target, "original recording")
+	if err := validateFinalizedOutput(source); err != nil { t.Fatal(err) }
+	if err := replaceFilePreservingOriginal(source, target); err != nil { t.Fatal(err) }
+	if got := readTestFile(t, target); got != "processed media" { t.Fatalf("target = %q", got) }
+	if _, err := os.Stat(source); !errors.Is(err, os.ErrNotExist) { t.Fatalf("temporary output still exists: %v", err) }
+}
+
+func TestValidateFinalizedOutputRejectsEmptyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "empty.mp4")
+	writeTestFile(t, path, "")
+	if err := validateFinalizedOutput(path); err == nil || !strings.Contains(err.Error(), "empty") { t.Fatalf("got %v", err) }
+}
+
+func TestReplaceFilePreservingOriginalRestoresOriginalOnInstallFailure(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "recording.finalizing.mp4")
+	target := filepath.Join(dir, "recording.mp4")
+	writeTestFile(t, source, "processed media")
+	writeTestFile(t, target, "original recording")
+	calls := 0
+	rename := func(oldPath, newPath string) error {
+		calls++
+		if calls == 2 { return errors.New("simulated install failure") }
+		return os.Rename(oldPath, newPath)
+	}
+	err := replaceFilePreservingOriginalWithRename(source, target, rename)
+	if err == nil || !strings.Contains(err.Error(), "restored") { t.Fatalf("got %v", err) }
+	if got := readTestFile(t, target); got != "original recording" { t.Fatalf("original not restored: %q", got) }
+	if _, err := os.Stat(source); !errors.Is(err, os.ErrNotExist) { t.Fatalf("temporary output still exists: %v", err) }
+}

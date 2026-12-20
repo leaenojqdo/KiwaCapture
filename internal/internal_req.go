@@ -115,7 +115,7 @@ func (h *Req) GetBytes(ctx context.Context, url string) ([]byte, error) {
 	}
 
 	if resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("forbidden: %w", ErrPrivateStream)
+		return nil, fmt.Errorf("HTTP 403 access denied (not enough information to classify the room as private): %w", ErrHTTPForbidden)
 	}
 
 	return b, err
@@ -169,7 +169,7 @@ func (h *Req) DoRequest(req *http.Request) (string, error) {
 	}
 
 	if resp.StatusCode == http.StatusForbidden {
-		return "", fmt.Errorf("forbidden: %w", ErrPrivateStream)
+		return "", fmt.Errorf("HTTP 403 access denied (not enough information to classify the room as private): %w", ErrHTTPForbidden)
 	}
 
 	return string(b), nil

@@ -70,7 +70,8 @@ func (ch *Channel) Monitor(runID uint64) {
 				errors.Is(err, internal.ErrHiddenStream) ||
 				errors.Is(err, internal.ErrAgeVerification) ||
 				errors.Is(err, internal.ErrCloudflareBlocked) ||
-				errors.Is(err, internal.ErrRoomPasswordRequired)
+				errors.Is(err, internal.ErrRoomPasswordRequired) ||
+				errors.Is(err, internal.ErrHTTPForbidden)
 		}
 		onRetry := func(_ uint, err error) {
 			ch.UpdateOnlineStatus(false)
@@ -107,6 +108,8 @@ func (ch *Channel) Monitor(runID uint64) {
 				ch.Info("age verification required; pass cookies with `-cookies` to authenticate, try again in %d min(s)", server.Config.Interval)
 			} else if errors.Is(err, internal.ErrRoomPasswordRequired) {
 				ch.Info("room requires a password, try again in %d min(s)", server.Config.Interval)
+			} else if errors.Is(err, internal.ErrHTTPForbidden) {
+				ch.Info("server or CDN returned HTTP 403; this does not establish that the room is private; retrying in %d min(s)", server.Config.Interval)
 			} else if errors.Is(err, context.Canceled) {
 				// ...
 			} else {

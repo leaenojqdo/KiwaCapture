@@ -427,17 +427,74 @@ func (ch *Channel) runFFmpegFinalizer(filename string) (string, error) {
 		}
 		return "", fmt.Errorf("%s", msg)
 	}
-	if finalPath == filename {
-		if err := os.Remove(filename); err != nil && !os.IsNotExist(err) {
-			_ = os.Remove(tempOutput)
-			return "", fmt.Errorf("remove original before replace: %w", err)
-		}
-	}
-	if err := os.Rename(tempOutput, finalPath); err != nil {
+	if err := validateFinalizedOutput(tempOutput); err != nil {
 		_ = os.Remove(tempOutput)
-		return "", fmt.Errorf("rename finalized output: %w", err)
+		return "", err
+	}
+	if err := replaceFilePreservingOriginal(tempOutput, finalPath); err != nil {
+		_ = os.Remove(tempOutput)
+		return "", fmt.Errorf("install finalized output: %w", err)
 	}
 	return finalPath, nil
+}
+
+// validateFinalizedOutput rejects missing, empty, or non-regular FFmpeg output.
+func validateFinalizedOutput(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("stat finalized output: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("finalized output is not a regular file")
+	}
+	if info.Size() <= 0 {
+		return fmt.Errorf("finalized output is empty")
+	}
+	return nil
+}
+
+// replaceFilePreservingOriginal installs a validated output without deleting the
+// previous destination first. If installation fails, the original is restored.
+func replaceFilePreservingOriginal(tempOutput, finalPath string) error {
+	return replaceFilePreservingOriginalWithRename(tempOutput, finalPath, os.Rename)
+}
+
+// replaceFilePreservingOriginalWithRename isolates filesystem renames for rollback tests.
+func replaceFilePreservingOriginalWithRename(tempOutput, finalPath string, rename func(string, string) error) error {
+	if _, err := os.Lstat(finalPath); errors.Is(err, os.ErrNotExist) {
+		return rename(tempOutput, finalPath)
+	} else if err != nil {
+		return fmt.Errorf("inspect existing destination: %w", err)
+	}
+
+	backup, err := os.CreateTemp(filepath.Dir(finalPath), "."+filepath.Base(finalPath)+".backup-*")
+	if err != nil {
+		return fmt.Errorf("create destination backup name: %w", err)
+	}
+	backupPath := backup.Name()
+	if err := backup.Close(); err != nil {
+		_ = os.Remove(backupPath)
+		return fmt.Errorf("close destination backup placeholder: %w", err)
+	}
+	if err := os.Remove(backupPath); err != nil {
+		return fmt.Errorf("prepare destination backup path: %w", err)
+	}
+
+	if err := rename(finalPath, backupPath); err != nil {
+		return fmt.Errorf("preserve previous destination: %w", err)
+	}
+	if err := rename(tempOutput, finalPath); err != nil {
+		if restoreErr := rename(backupPath, finalPath); restoreErr != nil {
+			return fmt.Errorf("install finalized output: %w; original remains preserved at %s (restore failed: %v)", err, backupPath, restoreErr)
+		}
+		_ = os.Remove(tempOutput)
+		return fmt.Errorf("install finalized output: %w; original destination was restored", err)
+	}
+
+	// The replacement is committed. A backup cleanup failure must not turn
+	// successful finalization into a false failure or endanger the new output.
+	_ = os.Remove(backupPath)
+	return nil
 }
 
 func qualityArgsForEncoder(encoder string, quality int) []string {
