@@ -187,3 +187,11 @@ Gomobile is a proof-of-concept decision, not a guaranteed solution. Keep the fac
 ## Repository workflow
 
 All refactoring is to happen on an isolated feature branch and be reviewed through a draft PR. Keep `main` untouched until the engine is demonstrably stable. Do not trigger GitHub Actions for every intermediate commit. Prefer local/static validation and a single deliberate CI run when the source is ready for a real build. A green documentation-only or compile-only workflow is not evidence that recording works on a phone.
+
+
+## Additional repository findings (2026-12-20)
+
+- The current `.github/workflows/release.yml` is still the inherited GoondVR release pipeline: it builds Linux/Windows/macOS desktop binaries and publishes the inherited Docker image. It does not build an Android APK or AAR. Do not trigger it for intermediate engine changes; the eventual Android release workflow must be designed separately and must not publish the upstream GoondVR Docker image.
+- Upstream GoondVR PR #32 (`Community modifications`) contains an Android app, but it is a **remote controller for a GoondVR process running on a PC**, using a network pairing link and PC-side API. It is not a local Android recording engine and does not solve gomobile/SAF/background recording. It also includes a different product scope (Tailscale/PC management, presence detection and image-detection additions). Do not import it wholesale. Review individual crash-safety or test ideas only after comparing them against this local-recorder architecture.
+- The existing source's release workflow and desktop-only packaging must be replaced only after the engine/application build path is proven. Keep license/attribution and do not silently retain Docker/desktop release steps in an Android-only release.
+
