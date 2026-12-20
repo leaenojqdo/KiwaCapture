@@ -43,3 +43,29 @@ func TestHTTP403IsNotClassifiedAsPrivateStream(t *testing.T) {
 		t.Fatalf("DoRequest HTTP 403 classification = %v", err)
 	}
 }
+
+func TestReqUsesInjectedConfigWithoutGlobalConfig(t *testing.T) {
+	previousConfig := server.Config
+	server.Config = nil
+	t.Cleanup(func() { server.Config = previousConfig })
+
+	cfg := &entity.Config{
+		Domain:   "https://example.test/",
+		Cookies:  "session=secret-value",
+		UserAgent: "KiwaCapture-Test",
+	}
+	req := NewReq(cfg)
+	httpReq, cancel, err := req.CreateRequest(context.Background(), "https://example.test/api/sample/")
+	if err != nil { t.Fatal(err) }
+	defer cancel()
+
+	if got := httpReq.Header.Get("User-Agent"); got != cfg.UserAgent {
+		t.Fatalf("User-Agent = %q, want %q", got, cfg.UserAgent)
+	}
+	if got := httpReq.Header.Get("Cookie"); got != cfg.Cookies {
+		t.Fatalf("Cookie = %q, want configured cookie", got)
+	}
+	if got := httpReq.Header.Get("Referer"); got != "https://example.test/sample/" {
+		t.Fatalf("Referer = %q, want derived channel referer", got)
+	}
+}

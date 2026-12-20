@@ -36,7 +36,7 @@ func (ch *Channel) Monitor(runID uint64) {
 	}
 
 	s := resolveSite(ch.Config.Site)
-	req := internal.NewReq()
+	req := internal.NewReq(ch.GlobalConfig)
 	ch.Info("starting to record `%s`", ch.Config.Username)
 
 	// Seed total disk usage in the background so the UI shows it immediately.
