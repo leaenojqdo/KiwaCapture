@@ -1,4 +1,4 @@
-name: Android Build (Unsigned ARM64 APK)
+name: Android Release Build (Signed ARM64 APK)
 
 on:
   workflow_dispatch:
@@ -16,8 +16,8 @@ permissions:
   contents: read
 
 jobs:
-  build-unsigned-apk:
-    name: Build Go AAR, run tests, and upload unsigned ARM64 Release APK
+  build-signed-apk:
+    name: Build Go AAR, run tests, and upload signed ARM64 Release APK
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -29,12 +29,8 @@ jobs:
         run: |
           VER="${{ github.event.inputs.version_name || '0.1.0' }}"
           CODE="${{ github.event.inputs.version_code || github.run_number }}"
-          if [[ -z "$VER" ]]; then
-            VER="0.1.0"
-          fi
-          if [[ ! "$CODE" =~ ^[0-9]+$ || "$CODE" -le 0 ]]; then
-            CODE="${{ github.run_number }}"
-          fi
+          if [[ -z "$VER" ]]; then VER="0.1.0"; fi
+          if [[ ! "$CODE" =~ ^[0-9]+$ || "$CODE" -le 0 ]]; then CODE="${{ github.run_number }}"; fi
           echo "name=$VER" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
 
@@ -86,7 +82,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/aar_inspect"
           unzip -o app/libs/KiwaCaptureEngine.aar classes.jar -d "$RUNNER_TEMP/aar_inspect"
           jar tf "$RUNNER_TEMP/aar_inspect/classes.jar" | grep 'com/kiwacapture/engine'
-          javap -cp "$RUNNER_TEMP/aar_inspect/classes.jar" $(jar tf "$RUNNER_TEMP/aar_inspect/classes.jar" | grep 'com/kiwacapture/engine.*Engine\.class$' | sed 's/\.class$//;s/\//./g')
+          javap -cp "$RUNNER_TEMP/aar_inspect/classes.jar" $(jar tf "$RUNNER_TEMP/aar_inspect/classes.jar" | grep 'com/kiwacapture/engine.*Engine\.class$' | sed 's/\.class$//;s#/#.#g')
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -94,36 +90,68 @@ jobs:
       - name: Run Android Robolectric unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
-      - name: Build unsigned Release ARM64 APK
+      - name: Configure Android release signing
+        shell: bash
+        env:
+          KIWA_KEYSTORE_BASE64: ${{ secrets.KIWA_KEYSTORE_BASE64 }}
+          KIWA_KEYSTORE_PASSWORD: ${{ secrets.KIWA_KEYSTORE_PASSWORD }}
+          KIWA_KEY_ALIAS: ${{ secrets.KIWA_KEY_ALIAS }}
+          KIWA_KEY_PASSWORD: ${{ secrets.KIWA_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for secret_name in KIWA_KEYSTORE_BASE64 KIWA_KEYSTORE_PASSWORD KIWA_KEY_ALIAS KIWA_KEY_PASSWORD; do
+            if [[ -z "${!secret_name:-}" ]]; then
+              echo "ERROR: Required repository secret $secret_name is missing or empty."
+              exit 1
+            fi
+          done
+          KEYSTORE_PATH="$RUNNER_TEMP/kiwacapture-release.jks"
+          printf '%s' "$KIWA_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+          keytool -list -keystore "$KEYSTORE_PATH" -storepass "$KIWA_KEYSTORE_PASSWORD" -alias "$KIWA_KEY_ALIAS" >/dev/null
+          {
+            echo "KIWA_KEYSTORE_PATH=$KEYSTORE_PATH"
+            echo "KIWA_KEYSTORE_PASSWORD=$KIWA_KEYSTORE_PASSWORD"
+            echo "KIWA_KEY_ALIAS=$KIWA_KEY_ALIAS"
+            echo "KIWA_KEY_PASSWORD=$KIWA_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+          echo "Release keystore decoded and alias validated."
+
+      - name: Build signed Release ARM64 APK
         env:
           KIWA_VERSION_NAME: ${{ steps.version.outputs.name }}
           KIWA_VERSION_CODE: ${{ steps.version.outputs.code }}
         shell: bash
         run: |
-          # No signing secrets or debug keystore are passed to assembleRelease.
-          # app/build.gradle.kts omits signingConfig when KIWA_KEYSTORE_* env vars are absent.
+          set -euo pipefail
           ./gradlew :app:assembleRelease --no-daemon
-          UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
-          if [[ ! -f "$UNSIGNED_APK" ]]; then
-            echo "ERROR: Expected unsigned APK not found at $UNSIGNED_APK"
-            ls -la app/build/outputs/apk/release/ || true
+          APK_DIR="app/build/outputs/apk/release"
+          mapfile -t APKS < <(find "$APK_DIR" -maxdepth 1 -type f -name '*.apk' ! -name '*unsigned*' -print)
+          if [[ "${#APKS[@]}" -ne 1 ]]; then
+            echo "ERROR: Expected exactly one signed Release APK; found ${#APKS[@]}."
+            ls -la "$APK_DIR" || true
             exit 1
           fi
-          APK_NAME="KiwaCapture-v${KIWA_VERSION_NAME}-arm64-unsigned.apk"
-          cp "$UNSIGNED_APK" "$RUNNER_TEMP/$APK_NAME"
-          cd "$RUNNER_TEMP" && sha256sum "$APK_NAME" > "${APK_NAME}.sha256"
-          cat "${APK_NAME}.sha256"
+          SIGNED_APK="${APKS[0]}"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n1)"
+          if [[ -z "$APKSIGNER" || ! -x "$APKSIGNER" ]]; then
+            echo "ERROR: Android apksigner was not found."
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose --print-certs "$SIGNED_APK"
+          APK_NAME="KiwaCapture-v${KIWA_VERSION_NAME}-arm64.apk"
+          cp "$SIGNED_APK" "$RUNNER_TEMP/$APK_NAME"
+          cd "$RUNNER_TEMP"
+          sha256sum "$APK_NAME" > "$APK_NAME.sha256"
+          cat "$APK_NAME.sha256"
 
-      - name: Upload unsigned ARM64 APK artifact
+      - name: Upload signed ARM64 APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KiwaCapture-v${{ steps.version.outputs.name }}-arm64-unsigned
+          name: KiwaCapture-v${{ steps.version.outputs.name }}-arm64-signed
           path: |
-            ${{ runner.temp }}/KiwaCapture-v${{ steps.version.outputs.name }}-arm64-unsigned.apk
-            ${{ runner.temp }}/KiwaCapture-v${{ steps.version.outputs.name }}-arm64-unsigned.apk.sha256
+            ${{ runner.temp }}/KiwaCapture-v${{ steps.version.outputs.name }}-arm64.apk
+            ${{ runner.temp }}/KiwaCapture-v${{ steps.version.outputs.name }}-arm64.apk.sha256
           if-no-files-found: error
           retention-days: 14
-
-      # NOTE: Stable signed Release publishing (GitHub Releases on tag v*) will be
-      # re-enabled in a later phase once the permanent keystore secrets are configured:
-      #   KIWA_KEYSTORE_BASE64, KIWA_KEYSTORE_PASSWORD, KIWA_KEY_ALIAS, KIWA_KEY_PASSWORD
