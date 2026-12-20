@@ -231,7 +231,8 @@ fun KiwaCaptureRoot(viewModel: KiwaCaptureViewModel) {
                                 composable(KiwaDestination.ACTIVITY.route) {
                                     ActivityScreen(
                                         uiState = uiState,
-                                        onClearLogs = viewModel::clearLogs
+                                        onClearLogs = viewModel::clearLogs,
+                                        onExportLogs = viewModel::exportLogs
                                     )
                                 }
                                 composable(KiwaDestination.SETTINGS.route) {
