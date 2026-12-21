@@ -316,8 +316,14 @@ func (ch *Channel) finalizeRecording(filename string) {
 	if ch.Config.Site == "stripchat" {
 		if err := validateFinalizedOutput(finalPath); err != nil {
 			ch.Error("Stripchat stage output-file-invalid: %s", err.Error())
+		} else if strings.EqualFold(filepath.Ext(finalPath), ".mp4") {
+			if err := chaturbate.ValidateFragmentedMP4Recording(finalPath); err != nil {
+				ch.Error("Stripchat stage output-file-invalid: %s", err.Error())
+			} else {
+				ch.Info("Stripchat stage fMP4-structure-valid; compressed sample decoding was not checked")
+			}
 		} else {
-			ch.Info("Stripchat stage output-file-nonempty; playback validity was not checked")
+			ch.Info("Stripchat stage output-file-nonempty; non-MP4 playback validity was not checked")
 		}
 	}
 

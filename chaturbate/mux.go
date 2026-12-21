@@ -1088,3 +1088,150 @@ func buildMFRO(mfraSize uint32) []byte {
 	binary.BigEndian.PutUint32(b[12:], mfraSize)
 	return b
 }
+
+
+// ValidateFragmentedMP4MediaSegment checks that one downloaded CMAF media
+// segment contains structurally valid moof/traf timing and sample-run boxes,
+// plus non-empty media data. It deliberately does not claim to decode video.
+func ValidateFragmentedMP4MediaSegment(data []byte) error {
+	boxes, err := parseMP4Boxes(data)
+	if err != nil {
+		return fmt.Errorf("parse media segment boxes: %w", err)
+	}
+	hasMoof, hasMdat := false, false
+	for _, box := range boxes {
+		switch box.typ {
+		case "moof":
+			hasMoof = true
+			if err := validateFragmentMoof(box.data); err != nil {
+				return err
+			}
+		case "mdat":
+			if len(box.data) <= 8 {
+				return fmt.Errorf("media segment contains an empty mdat box")
+			}
+			hasMdat = true
+		}
+	}
+	if !hasMoof {
+		return fmt.Errorf("media segment has no moof box")
+	}
+	if !hasMdat {
+		return fmt.Errorf("media segment has no non-empty mdat box")
+	}
+	return nil
+}
+
+func validateFragmentMoof(moofBox []byte) error {
+	if len(moofBox) < 8 || string(moofBox[4:8]) != "moof" {
+		return fmt.Errorf("invalid moof box")
+	}
+	children, err := parseMP4Boxes(moofBox[8:])
+	if err != nil {
+		return fmt.Errorf("parse moof children: %w", err)
+	}
+	trafCount := 0
+	for _, child := range children {
+		if child.typ != "traf" {
+			continue
+		}
+		trafCount++
+		trackBoxes, err := parseMP4Boxes(child.data[8:])
+		if err != nil {
+			return fmt.Errorf("parse traf children: %w", err)
+		}
+		hasTFHD, hasTFDT, hasTRUN := false, false, false
+		for _, trackBox := range trackBoxes {
+			switch trackBox.typ {
+			case "tfhd":
+				hasTFHD = len(trackBox.data) >= 16
+			case "tfdt":
+				if len(trackBox.data) >= 16 {
+					version := trackBox.data[8]
+					hasTFDT = version == 0 || (version == 1 && len(trackBox.data) >= 20)
+				}
+			case "trun":
+				hasTRUN = len(trackBox.data) >= 16
+			}
+		}
+		if !hasTFHD || !hasTFDT || !hasTRUN {
+			return fmt.Errorf("traf is missing a valid tfhd, tfdt, or trun box")
+		}
+	}
+	if trafCount == 0 {
+		return fmt.Errorf("moof contains no traf boxes")
+	}
+	return nil
+}
+
+// ValidateFragmentedMP4Recording performs a bounded-memory structural scan of a
+// completed fMP4 recording. It detects truncated top-level boxes and missing
+// init/media boxes, but does not decode compressed audio or video samples.
+func ValidateFragmentedMP4Recording(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open recording: %w", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("stat recording: %w", err)
+	}
+	fileSize := info.Size()
+	var pos int64
+	var header [8]byte
+	hasFtyp, hasMoov := false, false
+	moofCount, mdatCount := 0, 0
+	pendingMoof := false
+	for pos < fileSize {
+		if fileSize-pos < 8 {
+			return fmt.Errorf("trailing incomplete MP4 box header at offset %d", pos)
+		}
+		if _, err := f.ReadAt(header[:], pos); err != nil {
+			return fmt.Errorf("read MP4 box header at %d: %w", pos, err)
+		}
+		size := int64(binary.BigEndian.Uint32(header[:4]))
+		typ := string(header[4:8])
+		if size < 8 || pos+size > fileSize {
+			return fmt.Errorf("invalid or truncated MP4 box %q at offset %d (size=%d)", typ, pos, size)
+		}
+		switch typ {
+		case "ftyp":
+			hasFtyp = true
+		case "moov":
+			hasMoov = true
+		case "moof":
+			if pendingMoof {
+				return fmt.Errorf("moof at offset %d has no following mdat", pos)
+			}
+			moof := make([]byte, size)
+			if _, err := f.ReadAt(moof, pos); err != nil {
+				return fmt.Errorf("read moof at %d: %w", pos, err)
+			}
+			if err := validateFragmentMoof(moof); err != nil {
+				return fmt.Errorf("invalid moof at %d: %w", pos, err)
+			}
+			pendingMoof = true
+			moofCount++
+		case "mdat":
+			if size <= 8 {
+				return fmt.Errorf("empty mdat at offset %d", pos)
+			}
+			if pendingMoof {
+				pendingMoof = false
+			}
+			mdatCount++
+		}
+		pos += size
+	}
+	if !hasFtyp || !hasMoov {
+		return fmt.Errorf("recording is missing ftyp or moov init boxes")
+	}
+	if moofCount == 0 || mdatCount == 0 {
+		return fmt.Errorf("recording has no fragmented media (moof=%d mdat=%d)", moofCount, mdatCount)
+	}
+	if pendingMoof {
+		return fmt.Errorf("final moof has no following mdat")
+	}
+	return nil
+}

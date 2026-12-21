@@ -372,6 +372,12 @@ func (ch *Channel) handleSegmentForMonitor(runID uint64, b []byte, duration floa
 		ch.fileMu.Unlock()
 		return nil
 	}
+	if ch.Config.Site == "stripchat" && ch.FileExt == ".mp4" {
+		if err := chaturbate.ValidateFragmentedMP4MediaSegment(b); err != nil {
+			ch.fileMu.Unlock()
+			return fmt.Errorf("reject invalid Stripchat fMP4 segment: %w", err)
+		}
+	}
 	if ch.FileExt == ".mp4" && ch.Filesize == 0 && !isMP4InitSegment(b) && len(ch.mp4InitSegment) > 0 {
 		n, err := ch.File.Write(ch.mp4InitSegment)
 		if err != nil {

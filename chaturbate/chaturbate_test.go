@@ -237,7 +237,10 @@ func TestBuildSeekIndexNormalizesFragmentDecodeTimes(t *testing.T) {
 		tfdtPayload := make([]byte, 8)
 		binary.BigEndian.PutUint32(tfdtPayload[4:8], decodeTime)
 		tfdt := makeMP4Box("tfdt", tfdtPayload)
-		traf := makeMP4Box("traf", append(tfhd, tfdt...))
+		trun := makeMP4Box("trun", []byte{0, 0, 0, 0, 0, 0, 0, 1})
+		trafContent := append(tfhd, tfdt...)
+		trafContent = append(trafContent, trun...)
+		traf := makeMP4Box("traf", trafContent)
 		return makeMP4Box("moof", traf)
 	}
 
@@ -272,6 +275,15 @@ func TestBuildSeekIndexNormalizesFragmentDecodeTimes(t *testing.T) {
 	}
 	if !hasTestTopLevelBox(got, "mfra") {
 		t.Fatal("BuildSeekIndex did not append mfra")
+	}
+	if err := ValidateFragmentedMP4Recording(path); err != nil {
+		t.Fatalf("ValidateFragmentedMP4Recording rejected valid fixture: %v", err)
+	}
+	if err := ValidateFragmentedMP4MediaSegment(makeFragment(1, 1234)); err != nil {
+		t.Fatalf("ValidateFragmentedMP4MediaSegment rejected valid fragment: %v", err)
+	}
+	if err := ValidateFragmentedMP4MediaSegment([]byte("not an mp4 fragment")); err == nil {
+		t.Fatal("expected malformed media segment to be rejected")
 	}
 }
 
