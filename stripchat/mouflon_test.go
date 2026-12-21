@@ -84,10 +84,10 @@ func TestMouflonCacheIsolationAndConcurrency(t *testing.T) {
 	scopeA := "pl:media-hls.doppiocdn.net/a/a.m3u8|pkey:pA"
 	scopeB := "pl:media-hls.doppiocdn.net/b/b.m3u8|pkey:pB"
 
-	encA := fmt.Sprintf("https://media-hls.doppiocdn.net/a/10_%s_20.mp4", encryptMouflonTestToken(plainA, keyA))
-	resA := fmt.Sprintf("https://media-hls.doppiocdn.net/a/10_%s_20.mp4", plainA)
-	encB := fmt.Sprintf("https://media-hls.doppiocdn.net/b/11_%s_21.mp4", encryptMouflonTestToken(plainB, keyB))
-	resB := fmt.Sprintf("https://media-hls.doppiocdn.net/b/11_%s_21.mp4", plainB)
+	encA := fmt.Sprintf("https://media-hls.doppiocdn.net/a/_10_%s_20.mp4", encryptMouflonTestToken(plainA, keyA))
+	resA := fmt.Sprintf("https://media-hls.doppiocdn.net/a/_10_%s_20.mp4", plainA)
+	encB := fmt.Sprintf("https://media-hls.doppiocdn.net/b/_11_%s_21.mp4", encryptMouflonTestToken(plainB, keyB))
+	resB := fmt.Sprintf("https://media-hls.doppiocdn.net/b/_11_%s_21.mp4", plainB)
 
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -127,8 +127,8 @@ func TestMouflonCacheTTLExpiryAndEviction(t *testing.T) {
 
 	plain := "validToken123456"
 	key := "ValidKey12345678"
-	enc := fmt.Sprintf("https://media-hls.doppiocdn.net/x/1_%s_2.mp4", encryptMouflonTestToken(plain, key))
-	res := fmt.Sprintf("https://media-hls.doppiocdn.net/x/1_%s_2.mp4", plain)
+	enc := fmt.Sprintf("https://media-hls.doppiocdn.net/x/_1_%s_2.mp4", encryptMouflonTestToken(plain, key))
+	res := fmt.Sprintf("https://media-hls.doppiocdn.net/x/_1_%s_2.mp4", plain)
 
 	cache.LearnMaskFromPair("s1", enc, res, &entity.Config{})
 	now = now.Add(time.Minute)
