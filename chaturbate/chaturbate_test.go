@@ -410,3 +410,86 @@ func hasTestTopLevelBox(data []byte, typ string) bool {
 	}
 	return false
 }
+
+
+func makeExtendedTestMP4Box(typ string, content []byte) []byte {
+	box := make([]byte, 16+len(content))
+	binary.BigEndian.PutUint32(box[:4], 1)
+	copy(box[4:8], typ)
+	binary.BigEndian.PutUint64(box[8:16], uint64(len(box)))
+	copy(box[16:], content)
+	return box
+}
+
+func TestTopLevelExtendedBoxesValidateAndBuildSeekIndex(t *testing.T) {
+	makeTrack := func(trackID, timescale uint32) []byte {
+		tkhdPayload := make([]byte, 24)
+		binary.BigEndian.PutUint32(tkhdPayload[12:16], trackID)
+		mdhdPayload := make([]byte, 24)
+		binary.BigEndian.PutUint32(mdhdPayload[12:16], timescale)
+		return makeMP4Box("trak", append(makeMP4Box("tkhd", tkhdPayload), makeMP4Box("mdia", makeMP4Box("mdhd", mdhdPayload))...))
+	}
+	tfhdPayload := make([]byte, 8)
+	binary.BigEndian.PutUint32(tfhdPayload[4:8], 1)
+	tfdtPayload := make([]byte, 8)
+	binary.BigEndian.PutUint32(tfdtPayload[4:8], 90000)
+	traf := makeMP4Box("traf", append(append(makeMP4Box("tfhd", tfhdPayload), makeMP4Box("tfdt", tfdtPayload)...), makeMP4Box("trun", []byte{0,0,0,0,0,0,0,1})...))
+	moof := makeExtendedTestMP4Box("moof", traf)
+	moov := makeExtendedTestMP4Box("moov", makeTrack(1, 1000))
+	ftyp := makeExtendedTestMP4Box("ftyp", []byte("isom"))
+	sidxPayload := make([]byte, 24)
+	binary.BigEndian.PutUint32(sidxPayload[4:8], 1)
+	binary.BigEndian.PutUint32(sidxPayload[8:12], 1000)
+	binary.BigEndian.PutUint32(sidxPayload[12:16], 90000)
+	sidx := makeExtendedTestMP4Box("sidx", sidxPayload)
+	data := append(ftyp, moov...)
+	data = append(data, sidx...)
+	data = append(data, moof...)
+	data = append(data, makeExtendedTestMP4Box("mdat", []byte("sample"))...)
+	path := filepath.Join(t.TempDir(), "extended-top-level.mp4")
+	if err := os.WriteFile(path, data, 0600); err != nil { t.Fatal(err) }
+	if err := ValidateFragmentedMP4Recording(path); err != nil { t.Fatalf("validator rejected extended top-level boxes: %v", err) }
+	if err := BuildSeekIndex(path); err != nil { t.Fatalf("BuildSeekIndex rejected extended top-level boxes: %v", err) }
+
+	got, err := os.ReadFile(path)
+	if err != nil { t.Fatal(err) }
+	pos := 0
+	var normalizedMoof []byte
+	for pos < len(got) {
+		size, header, typ, ok := boxHeaderInBytes(got, pos)
+		if !ok { t.Fatalf("invalid top-level box at %d", pos) }
+		if typ == "moof" {
+			boxes, err := parseMP4Boxes(got[pos:pos+size])
+			if err != nil || len(boxes) != 1 { t.Fatalf("parse extended moof: boxes=%d err=%v", len(boxes), err) }
+			normalizedMoof = boxes[0].data
+			break
+		}
+		pos += size
+		_ = header
+	}
+	if normalizedMoof == nil { t.Fatal("extended moof disappeared") }
+	if times := extractAllTrackBaseTimes(normalizedMoof); times[1] != 0 {
+		t.Fatalf("extended moof tfdt = %d, want normalized zero", times[1])
+	}
+}
+
+func TestTopLevelSizeToEndBoxIsAcceptedOnlyAtEnd(t *testing.T) {
+	makeTrack := func() []byte {
+		tkhd := makeMP4Box("tkhd", make([]byte, 24))
+		mdhd := makeMP4Box("mdhd", make([]byte, 24))
+		return makeMP4Box("trak", append(tkhd, makeMP4Box("mdia", mdhd)...))
+	}
+	tfhd := makeMP4Box("tfhd", []byte{0,0,0,0,0,0,0,1})
+	tfdt := makeMP4Box("tfdt", []byte{0,0,0,0,0,0,0,1})
+	trun := makeMP4Box("trun", []byte{0,0,0,0,0,0,0,1})
+	moof := makeMP4Box("moof", makeMP4Box("traf", append(append(tfhd, tfdt...), trun...)))
+	data := append(makeMP4Box("ftyp", []byte("isom")), makeMP4Box("moov", makeTrack())...)
+	data = append(data, moof...)
+	mdat := makeMP4Box("mdat", []byte("sample"))
+	binary.BigEndian.PutUint32(mdat[:4], 0)
+	data = append(data, mdat...)
+	path := filepath.Join(t.TempDir(), "size-to-end.mp4")
+	if err := os.WriteFile(path, data, 0600); err != nil { t.Fatal(err) }
+	if err := ValidateFragmentedMP4Recording(path); err != nil { t.Fatalf("validator rejected final size-to-end mdat: %v", err) }
+	if err := BuildSeekIndex(path); err != nil { t.Fatalf("BuildSeekIndex rejected final size-to-end mdat: %v", err) }
+}
