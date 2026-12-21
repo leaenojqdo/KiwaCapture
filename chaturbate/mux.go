@@ -507,6 +507,16 @@ type tfdtPatch struct {
 	trackID    uint32 // which track this tfdt belongs to
 }
 
+// sidxPatch records the earliest_presentation_time in a Segment Index box.
+// Its reference_ID identifies the media track and its own timescale may differ
+// from that track's mdhd timescale.
+type sidxPatch struct {
+	fileOffset int64
+	version    byte
+	trackID    uint32
+	timescale  uint32
+}
+
 // BuildSeekIndex scans a completed fragmented MP4 file, normalises tfdt
 // decode times to start from zero (so VLC displays correct timestamps
 // instead of the live-stream's wall-clock offset, e.g. "44:00"), builds an
@@ -539,6 +549,7 @@ func BuildSeekIndex(path string) error {
 	// Read moov to learn per-track timescales, and moof boxes for tfdt entries.
 	var pos int64
 	hdr := make([]byte, 8)
+	var sidxPatches []sidxPatch
 	for pos+8 <= fileSize {
 		if _, err := f.ReadAt(hdr, pos); err != nil {
 			return fmt.Errorf("read top-level box header at %d: %w", pos, err)
@@ -554,6 +565,19 @@ func BuildSeekIndex(path string) error {
 
 		if boxType == "mfra" {
 			return nil // already indexed
+		}
+		if boxType == "sidx" {
+			sidxData := make([]byte, size)
+			if _, err := f.ReadAt(sidxData, pos); err != nil {
+				return fmt.Errorf("read sidx at %d: %w", pos, err)
+			}
+			patch, err := scanSidxForIndex(sidxData, pos)
+			if err != nil {
+				return fmt.Errorf("parse sidx at %d: %w", pos, err)
+			}
+			if patch != nil {
+				sidxPatches = append(sidxPatches, *patch)
+			}
 		}
 		if boxType == "moov" {
 			moovData := make([]byte, size-8)
@@ -651,6 +675,46 @@ func BuildSeekIndex(path string) error {
 					return fmt.Errorf("rewrite 32-bit tfdt at %d: %w", p.fileOffset, err)
 				} else if n != len(buf) {
 					return fmt.Errorf("rewrite 32-bit tfdt at %d: short write %d/%d", p.fileOffset, n, len(buf))
+				}
+			}
+		}
+	}
+
+	// Keep top-level Segment Index timestamps in the same zero-based
+	// timeline as tfdt. Players may use sidx for duration and seeking.
+	for _, p := range sidxPatches {
+		trackBase := minTimes[p.trackID]
+		trackScale := trackTimescales[p.trackID]
+		if trackBase == 0 || trackScale == 0 || p.timescale == 0 {
+			continue
+		}
+		shift := uint64(math.Round(float64(trackBase) * float64(p.timescale) / float64(trackScale)))
+		if p.version == 1 {
+			var buf [8]byte
+			if _, err := f.ReadAt(buf[:], p.fileOffset); err != nil {
+				return fmt.Errorf("read 64-bit sidx time at %d: %w", p.fileOffset, err)
+			}
+			cur := binary.BigEndian.Uint64(buf[:])
+			if cur >= shift {
+				binary.BigEndian.PutUint64(buf[:], cur-shift)
+				if n, err := f.WriteAt(buf[:], p.fileOffset); err != nil {
+					return fmt.Errorf("rewrite 64-bit sidx time at %d: %w", p.fileOffset, err)
+				} else if n != len(buf) {
+					return fmt.Errorf("rewrite 64-bit sidx time at %d: short write %d/%d", p.fileOffset, n, len(buf))
+				}
+			}
+		} else {
+			var buf [4]byte
+			if _, err := f.ReadAt(buf[:], p.fileOffset); err != nil {
+				return fmt.Errorf("read 32-bit sidx time at %d: %w", p.fileOffset, err)
+			}
+			cur := uint64(binary.BigEndian.Uint32(buf[:]))
+			if cur >= shift {
+				binary.BigEndian.PutUint32(buf[:], uint32(cur-shift))
+				if n, err := f.WriteAt(buf[:], p.fileOffset); err != nil {
+					return fmt.Errorf("rewrite 32-bit sidx time at %d: %w", p.fileOffset, err)
+				} else if n != len(buf) {
+					return fmt.Errorf("rewrite 32-bit sidx time at %d: short write %d/%d", p.fileOffset, n, len(buf))
 				}
 			}
 		}
@@ -1234,4 +1298,33 @@ func ValidateFragmentedMP4Recording(path string) error {
 		return fmt.Errorf("final moof has no following mdat")
 	}
 	return nil
+}
+
+
+// scanSidxForIndex extracts the track reference, timescale, and file offset of
+// earliest_presentation_time from a complete top-level sidx box.
+func scanSidxForIndex(box []byte, fileOffset int64) (*sidxPatch, error) {
+	if len(box) < 24 || string(box[4:8]) != "sidx" {
+		return nil, fmt.Errorf("invalid or truncated sidx box")
+	}
+	version := box[8]
+	trackID := binary.BigEndian.Uint32(box[12:16])
+	timescale := binary.BigEndian.Uint32(box[16:20])
+	if timescale == 0 {
+		return nil, fmt.Errorf("sidx timescale is zero")
+	}
+	switch version {
+	case 0:
+		if len(box) < 24 {
+			return nil, fmt.Errorf("truncated version-0 sidx")
+		}
+		return &sidxPatch{fileOffset: fileOffset + 20, version: 0, trackID: trackID, timescale: timescale}, nil
+	case 1:
+		if len(box) < 28 {
+			return nil, fmt.Errorf("truncated version-1 sidx")
+		}
+		return &sidxPatch{fileOffset: fileOffset + 20, version: 1, trackID: trackID, timescale: timescale}, nil
+	default:
+		return nil, fmt.Errorf("unsupported sidx version %d", version)
+	}
 }

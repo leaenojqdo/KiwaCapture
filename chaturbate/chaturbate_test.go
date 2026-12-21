@@ -244,11 +244,20 @@ func TestBuildSeekIndexNormalizesFragmentDecodeTimes(t *testing.T) {
 		return makeMP4Box("moof", traf)
 	}
 
-	init := makeMP4Box("ftyp", []byte("isom")) 
+	init := makeMP4Box("ftyp", []byte("isom"))
 	init = append(init, makeMP4Box("moov", makeTrack(1, 1000))...)
+	makeSidx := func(earliest uint32) []byte {
+		payload := make([]byte, 24)
+		binary.BigEndian.PutUint32(payload[4:8], 1) // reference_ID
+		binary.BigEndian.PutUint32(payload[8:12], 1000)
+		binary.BigEndian.PutUint32(payload[12:16], earliest)
+		return makeMP4Box("sidx", payload)
+	}
 	data := append([]byte(nil), init...)
+	data = append(data, makeSidx(90000)...)
 	data = append(data, makeFragment(1, 90000)...)
 	data = append(data, makeMP4Box("mdat", []byte("one"))...)
+	data = append(data, makeSidx(91000)...)
 	data = append(data, makeFragment(1, 91000)...)
 	data = append(data, makeMP4Box("mdat", []byte("two"))...)
 
@@ -272,6 +281,14 @@ func TestBuildSeekIndexNormalizesFragmentDecodeTimes(t *testing.T) {
 	second := extractAllTrackBaseTimes(secondMoof)
 	if second[1] != 1000 {
 		t.Fatalf("second fragment decode time = %d, want 1000", second[1])
+	}
+	firstSidx := findTestTopLevelBox(t, got, "sidx")
+	if got := binary.BigEndian.Uint32(firstSidx[20:24]); got != 0 {
+		t.Fatalf("first sidx earliest_presentation_time = %d, want 0", got)
+	}
+	secondSidx := findTestTopLevelBoxAfter(t, got, "sidx", 1)
+	if got := binary.BigEndian.Uint32(secondSidx[20:24]); got != 1000 {
+		t.Fatalf("second sidx earliest_presentation_time = %d, want 1000", got)
 	}
 	if !hasTestTopLevelBox(got, "mfra") {
 		t.Fatal("BuildSeekIndex did not append mfra")
