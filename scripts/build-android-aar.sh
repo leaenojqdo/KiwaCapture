@@ -44,7 +44,7 @@ EOF
   # Go 1.26's gomobile checks that gobind is a tool dependency of the
   # active module. Add it here, in this disposable module, never to the
   # application's go.mod/go.sum.
-  go get -tool "golang.org/x/mobile/cmd/gobind@\${MOBILE_VERSION}"
+  go get -tool "golang.org/x/mobile/cmd/gobind@${MOBILE_VERSION}"
   go list -mod=readonly golang.org/x/mobile/bind >/dev/null
   gomobile bind -v -target=android/arm64 \
     -javapkg=com.kiwacapture.engine \
