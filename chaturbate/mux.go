@@ -577,26 +577,16 @@ func BuildSeekIndex(path string) error {
 	// Pass 1: walk top-level boxes by reading 8-byte headers and seeking.
 	// Read moov to learn per-track timescales, and moof boxes for tfdt entries.
 	var pos int64
-	hdr := make([]byte, 8)
 	var sidxPatches []sidxPatch
-	for pos+8 <= fileSize {
-		if _, err := f.ReadAt(hdr, pos); err != nil {
-			return fmt.Errorf("read top-level box header at %d: %w", pos, err)
-		}
-		size := int64(binary.BigEndian.Uint32(hdr[0:4]))
-		boxType := string(hdr[4:8])
-		if size < 8 {
-			return fmt.Errorf("invalid top-level MP4 box size %d at offset %d", size, pos)
-		}
-		if pos+size > fileSize {
-			return fmt.Errorf("truncated top-level MP4 box %q at offset %d: size=%d remaining=%d", boxType, pos, size, fileSize-pos)
-		}
+	for pos < fileSize {
+		boxType, size, headerSize, err := readMP4BoxHeaderAt(f, pos, fileSize)
+		if err != nil { return fmt.Errorf("read top-level box at %d: %w", pos, err) }
 
 		if boxType == "mfra" {
 			return nil // already indexed
 		}
 		if boxType == "sidx" {
-			sidxData := make([]byte, size)
+			sidxData := make([]byte, int(size))
 			if _, err := f.ReadAt(sidxData, pos); err != nil {
 				return fmt.Errorf("read sidx at %d: %w", pos, err)
 			}
@@ -609,19 +599,19 @@ func BuildSeekIndex(path string) error {
 			}
 		}
 		if boxType == "moov" {
-			moovData := make([]byte, size-8)
-			if _, err := f.ReadAt(moovData, pos+8); err != nil {
+			moovData := make([]byte, int(size-headerSize))
+			if _, err := f.ReadAt(moovData, pos+headerSize); err != nil {
 				return fmt.Errorf("read moov at %d: %w", pos, err)
 			}
 			extractTrackTimescales(moovData, trackTimescales)
 		}
 
 		if boxType == "moof" {
-			moofData := make([]byte, size-8)
-			if _, err := f.ReadAt(moofData, pos+8); err != nil {
+			moofData := make([]byte, int(size-headerSize))
+			if _, err := f.ReadAt(moofData, pos+headerSize); err != nil {
 				return fmt.Errorf("read moof at %d: %w", pos, err)
 			}
-			entries, tfdtPatches := scanMoofForIndex(moofData, pos)
+			entries, tfdtPatches := scanMoofForIndex(moofData, pos+headerSize-8, pos)
 			for trackID, decodeTime := range entries {
 				trackEntries[trackID] = append(trackEntries[trackID], tfraEntry{
 					time:   decodeTime,
@@ -807,35 +797,26 @@ func extractTrackTimescales(moovContent []byte, timescales map[uint32]uint64) {
 // scanMoofForIndex parses moof content (without the 8-byte box header) and
 // returns decode times for every traf/track found, plus patch records for every
 // tfdt found. moofFileOffset is the absolute file offset of the moof box.
-func scanMoofForIndex(moofContent []byte, moofFileOffset int64) (map[uint32]uint64, []tfdtPatch) {
+func scanMoofForIndex(moofContent []byte, payloadFileOffset, moofBoxOffset int64) (map[uint32]uint64, []tfdtPatch) {
 	entries := map[uint32]uint64{}
 	var patches []tfdtPatch
-
-	// moofContent starts at moofFileOffset+8 in the file.
-	baseOffset := moofFileOffset + 8
-
 	inner := 0
 	for inner+8 <= len(moofContent) {
 		innerSize := int(binary.BigEndian.Uint32(moofContent[inner:]))
-		if innerSize < 8 || inner+innerSize > len(moofContent) {
-			break
-		}
+		if innerSize < 8 || inner+innerSize > len(moofContent) { break }
 		if string(moofContent[inner+4:inner+8]) == "traf" {
-			trafContent := moofContent[inner+8 : inner+innerSize]
-			trafFileOffset := baseOffset + int64(inner) + 8
-			trackID, decodeTime, patch := scanTrafForIndex(trafContent, trafFileOffset)
+			trafContent := moofContent[inner+8:inner+innerSize]
+			trafFileOffset := payloadFileOffset+int64(inner)+8
+			trackID, decodeTime, patch := scanTrafForIndex(trafContent,trafFileOffset)
 			if trackID != 0 {
-				if _, exists := entries[trackID]; !exists {
-					entries[trackID] = decodeTime
-				}
-				if patch != nil {
-					patches = append(patches, *patch)
-				}
+				if _,exists:=entries[trackID]; !exists { entries[trackID]=decodeTime }
+				if patch!=nil { patches=append(patches,*patch) }
 			}
 		}
 		inner += innerSize
 	}
-	return entries, patches
+	_ = moofBoxOffset // retained separately for callers' tfra entry offsets
+	return entries,patches
 }
 
 // scanTrafForIndex reads tfhd (track_id) and tfdt (decode time + file offset)
@@ -1304,72 +1285,72 @@ func validateFragmentMoof(moofBox []byte) error {
 // ValidateFragmentedMP4Recording performs a bounded-memory structural scan of a
 // completed fMP4 recording. It detects truncated top-level boxes and missing
 // init/media boxes, but does not decode compressed audio or video samples.
+// readMP4BoxHeaderAt reads an ISO BMFF box header, including extended-size
+// and size-to-end encodings, without loading the box payload.
+func readMP4BoxHeaderAt(r io.ReaderAt, offset, fileSize int64) (string, int64, int64, error) {
+	if offset < 0 || fileSize-offset < 8 {
+		return "", 0, 0, fmt.Errorf("incomplete MP4 box header at offset %d", offset)
+	}
+	var hdr [16]byte
+	if _, err := r.ReadAt(hdr[:8], offset); err != nil { return "", 0, 0, err }
+	size32 := binary.BigEndian.Uint32(hdr[:4])
+	typ := string(hdr[4:8])
+	headerSize := int64(8)
+	var size uint64
+	switch size32 {
+	case 0:
+		size = uint64(fileSize-offset)
+	case 1:
+		if fileSize-offset < 16 { return "", 0, 0, fmt.Errorf("truncated extended MP4 box header at offset %d", offset) }
+		if _, err := r.ReadAt(hdr[8:16], offset+8); err != nil { return "", 0, 0, err }
+		headerSize = 16
+		size = binary.BigEndian.Uint64(hdr[8:16])
+	default:
+		size = uint64(size32)
+	}
+	if size < uint64(headerSize) || size > uint64(fileSize-offset) || size > uint64(math.MaxInt64) {
+		return "", 0, 0, fmt.Errorf("invalid or truncated MP4 box %q at offset %d (size=%d)", typ, offset, size)
+	}
+	return typ, int64(size), headerSize, nil
+}
+
 func ValidateFragmentedMP4Recording(path string) error {
 	f, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("open recording: %w", err)
-	}
+	if err != nil { return fmt.Errorf("open recording: %w", err) }
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil {
-		return fmt.Errorf("stat recording: %w", err)
-	}
+	if err != nil { return fmt.Errorf("stat recording: %w", err) }
 	fileSize := info.Size()
 	var pos int64
-	var header [8]byte
 	hasFtyp, hasMoov := false, false
 	moofCount, mdatCount := 0, 0
 	pendingMoof := false
 	for pos < fileSize {
-		if fileSize-pos < 8 {
-			return fmt.Errorf("trailing incomplete MP4 box header at offset %d", pos)
-		}
-		if _, err := f.ReadAt(header[:], pos); err != nil {
-			return fmt.Errorf("read MP4 box header at %d: %w", pos, err)
-		}
-		size := int64(binary.BigEndian.Uint32(header[:4]))
-		typ := string(header[4:8])
-		if size < 8 || pos+size > fileSize {
-			return fmt.Errorf("invalid or truncated MP4 box %q at offset %d (size=%d)", typ, pos, size)
-		}
+		typ, size, headerSize, err := readMP4BoxHeaderAt(f, pos, fileSize)
+		if err != nil { return fmt.Errorf("read top-level MP4 box at %d: %w", pos, err) }
 		switch typ {
-		case "ftyp":
-			hasFtyp = true
-		case "moov":
-			hasMoov = true
+		case "ftyp": hasFtyp = true
+		case "moov": hasMoov = true
 		case "moof":
-			if pendingMoof {
-				return fmt.Errorf("moof at offset %d has no following mdat", pos)
-			}
-			moof := make([]byte, size)
-			if _, err := f.ReadAt(moof, pos); err != nil {
-				return fmt.Errorf("read moof at %d: %w", pos, err)
-			}
-			if err := validateFragmentMoof(moof); err != nil {
-				return fmt.Errorf("invalid moof at %d: %w", pos, err)
-			}
+			if pendingMoof { return fmt.Errorf("moof at offset %d has no following mdat", pos) }
+			if size > int64(int(^uint(0)>>1)) { return fmt.Errorf("moof at offset %d is too large", pos) }
+			raw := make([]byte, int(size))
+			if _, err := f.ReadAt(raw, pos); err != nil { return fmt.Errorf("read moof at %d: %w", pos, err) }
+			boxes, err := parseMP4Boxes(raw)
+			if err != nil || len(boxes) != 1 { return fmt.Errorf("invalid moof at %d: malformed box", pos) }
+			if err := validateFragmentMoof(boxes[0].data); err != nil { return fmt.Errorf("invalid moof at %d: %w", pos, err) }
 			pendingMoof = true
 			moofCount++
 		case "mdat":
-			if size <= 8 {
-				return fmt.Errorf("empty mdat at offset %d", pos)
-			}
-			if pendingMoof {
-				pendingMoof = false
-			}
+			if size <= headerSize { return fmt.Errorf("empty mdat at offset %d", pos) }
+			pendingMoof = false
 			mdatCount++
 		}
 		pos += size
 	}
-	if !hasFtyp || !hasMoov {
-		return fmt.Errorf("recording is missing ftyp or moov init boxes")
-	}
-	if moofCount == 0 || mdatCount == 0 {
-		return fmt.Errorf("recording has no fragmented media (moof=%d mdat=%d)", moofCount, mdatCount)
-	}
-	if pendingMoof {
-		return fmt.Errorf("final moof has no following mdat")
-	}
+	if !hasFtyp || !hasMoov { return fmt.Errorf("recording is missing ftyp or moov init boxes") }
+	if moofCount == 0 || mdatCount == 0 { return fmt.Errorf("recording has no fragmented media (moof=%d mdat=%d)", moofCount, mdatCount) }
+	if pendingMoof { return fmt.Errorf("final moof has no following mdat") }
 	return nil
 }
 
@@ -1377,27 +1358,21 @@ func ValidateFragmentedMP4Recording(path string) error {
 // scanSidxForIndex extracts the track reference, timescale, and file offset of
 // earliest_presentation_time from a complete top-level sidx box.
 func scanSidxForIndex(box []byte, fileOffset int64) (*sidxPatch, error) {
-	if len(box) < 8 || string(box[4:8]) != "sidx" {
-		return nil, fmt.Errorf("invalid sidx box")
-	}
-	version := box[8]
-	trackID := binary.BigEndian.Uint32(box[12:16])
-	timescale := binary.BigEndian.Uint32(box[16:20])
-	if timescale == 0 {
-		return nil, fmt.Errorf("sidx timescale is zero")
-	}
+	if len(box) < 8 || string(box[4:8]) != "sidx" { return nil, fmt.Errorf("invalid sidx box") }
+	headerSize := int64(8)
+	if binary.BigEndian.Uint32(box[:4]) == 1 { headerSize = 16 }
+	if int64(len(box)) < headerSize+12 { return nil, fmt.Errorf("truncated sidx header") }
+	version := box[headerSize]
+	trackID := binary.BigEndian.Uint32(box[headerSize+4:headerSize+8])
+	timescale := binary.BigEndian.Uint32(box[headerSize+8:headerSize+12])
+	if timescale == 0 { return nil, fmt.Errorf("sidx timescale is zero") }
 	switch version {
 	case 0:
-		if len(box) < 32 {
-			return nil, fmt.Errorf("truncated version-0 sidx")
-		}
-		return &sidxPatch{fileOffset: fileOffset + 20, version: 0, trackID: trackID, timescale: timescale}, nil
+		if int64(len(box)) < headerSize+24 { return nil, fmt.Errorf("truncated version-0 sidx") }
+		return &sidxPatch{fileOffset:fileOffset+headerSize+12,version:0,trackID:trackID,timescale:timescale},nil
 	case 1:
-		if len(box) < 36 {
-			return nil, fmt.Errorf("truncated version-1 sidx")
-		}
-		return &sidxPatch{fileOffset: fileOffset + 20, version: 1, trackID: trackID, timescale: timescale}, nil
-	default:
-		return nil, fmt.Errorf("unsupported sidx version %d", version)
+		if int64(len(box)) < headerSize+28 { return nil, fmt.Errorf("truncated version-1 sidx") }
+		return &sidxPatch{fileOffset:fileOffset+headerSize+12,version:1,trackID:trackID,timescale:timescale},nil
+	default: return nil, fmt.Errorf("unsupported sidx version %d",version)
 	}
 }
