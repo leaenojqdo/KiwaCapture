@@ -541,12 +541,15 @@ func BuildSeekIndex(path string) error {
 	hdr := make([]byte, 8)
 	for pos+8 <= fileSize {
 		if _, err := f.ReadAt(hdr, pos); err != nil {
-			break
+			return fmt.Errorf("read top-level box header at %d: %w", pos, err)
 		}
 		size := int64(binary.BigEndian.Uint32(hdr[0:4]))
 		boxType := string(hdr[4:8])
-		if size < 8 || pos+size > fileSize {
-			break
+		if size < 8 {
+			return fmt.Errorf("invalid top-level MP4 box size %d at offset %d", size, pos)
+		}
+		if pos+size > fileSize {
+			return fmt.Errorf("truncated top-level MP4 box %q at offset %d: size=%d remaining=%d", boxType, pos, size, fileSize-pos)
 		}
 
 		if boxType == "mfra" {
@@ -554,15 +557,16 @@ func BuildSeekIndex(path string) error {
 		}
 		if boxType == "moov" {
 			moovData := make([]byte, size-8)
-			if _, err := f.ReadAt(moovData, pos+8); err == nil {
-				extractTrackTimescales(moovData, trackTimescales)
+			if _, err := f.ReadAt(moovData, pos+8); err != nil {
+				return fmt.Errorf("read moov at %d: %w", pos, err)
 			}
+			extractTrackTimescales(moovData, trackTimescales)
 		}
 
 		if boxType == "moof" {
 			moofData := make([]byte, size-8)
 			if _, err := f.ReadAt(moofData, pos+8); err != nil {
-				break
+				return fmt.Errorf("read moof at %d: %w", pos, err)
 			}
 			entries, tfdtPatches := scanMoofForIndex(moofData, pos)
 			for trackID, decodeTime := range entries {
@@ -629,7 +633,11 @@ func BuildSeekIndex(path string) error {
 			cur := binary.BigEndian.Uint64(buf[:])
 			if cur >= minT {
 				binary.BigEndian.PutUint64(buf[:], cur-minT)
-				f.WriteAt(buf[:], p.fileOffset)
+				if n, err := f.WriteAt(buf[:], p.fileOffset); err != nil {
+					return fmt.Errorf("rewrite 64-bit tfdt at %d: %w", p.fileOffset, err)
+				} else if n != len(buf) {
+					return fmt.Errorf("rewrite 64-bit tfdt at %d: short write %d/%d", p.fileOffset, n, len(buf))
+				}
 			}
 		} else {
 			var buf [4]byte
@@ -639,7 +647,11 @@ func BuildSeekIndex(path string) error {
 			cur := uint64(binary.BigEndian.Uint32(buf[:]))
 			if cur >= minT {
 				binary.BigEndian.PutUint32(buf[:], uint32(cur-minT))
-				f.WriteAt(buf[:], p.fileOffset)
+				if n, err := f.WriteAt(buf[:], p.fileOffset); err != nil {
+					return fmt.Errorf("rewrite 32-bit tfdt at %d: %w", p.fileOffset, err)
+				} else if n != len(buf) {
+					return fmt.Errorf("rewrite 32-bit tfdt at %d: short write %d/%d", p.fileOffset, n, len(buf))
+				}
 			}
 		}
 	}

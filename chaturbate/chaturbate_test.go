@@ -4,9 +4,12 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -209,4 +212,106 @@ func TestWatchVideoOnlySegmentsReportsPartialOnlyLLHLSPlaylist(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "partial-segment capture is not implemented") {
 		t.Fatalf("WatchSegments error = %v, want explicit LL-HLS partial-only diagnostic", err)
 	}
+}
+
+
+// TestBuildSeekIndexNormalizesFragmentDecodeTimes builds a tiny fragmented MP4
+// with a non-zero decode-time origin and verifies the output starts at zero.
+func TestBuildSeekIndexNormalizesFragmentDecodeTimes(t *testing.T) {
+	makeTrack := func(trackID, timescale uint32) []byte {
+		tkhdPayload := make([]byte, 24)
+		binary.BigEndian.PutUint32(tkhdPayload[12:16], trackID)
+		tkhd := makeMP4Box("tkhd", tkhdPayload)
+
+		mdhdPayload := make([]byte, 24)
+		binary.BigEndian.PutUint32(mdhdPayload[12:16], timescale)
+		mdhd := makeMP4Box("mdhd", mdhdPayload)
+		mdia := makeMP4Box("mdia", mdhd)
+		return makeMP4Box("trak", append(tkhd, mdia...))
+	}
+	makeFragment := func(trackID uint32, decodeTime uint32) []byte {
+		tfhdPayload := make([]byte, 8)
+		binary.BigEndian.PutUint32(tfhdPayload[4:8], trackID)
+		tfhd := makeMP4Box("tfhd", tfhdPayload)
+
+		tfdtPayload := make([]byte, 8)
+		binary.BigEndian.PutUint32(tfdtPayload[4:8], decodeTime)
+		tfdt := makeMP4Box("tfdt", tfdtPayload)
+		traf := makeMP4Box("traf", append(tfhd, tfdt...))
+		return makeMP4Box("moof", traf)
+	}
+
+	init := makeMP4Box("ftyp", []byte("isom")) 
+	init = append(init, makeMP4Box("moov", makeTrack(1, 1000))...)
+	data := append([]byte(nil), init...)
+	data = append(data, makeFragment(1, 90000)...)
+	data = append(data, makeMP4Box("mdat", []byte("one"))...)
+	data = append(data, makeFragment(1, 91000)...)
+	data = append(data, makeMP4Box("mdat", []byte("two"))...)
+
+	path := filepath.Join(t.TempDir(), "recording.mp4")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	if err := BuildSeekIndex(path); err != nil {
+		t.Fatalf("BuildSeekIndex: %v", err)
+	}
+
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read indexed file: %v", err)
+	}
+	first := extractAllTrackBaseTimes(findTestTopLevelBox(t, got, "moof"))
+	if first[1] != 0 {
+		t.Fatalf("first fragment decode time = %d, want 0", first[1])
+	}
+	secondMoof := findTestTopLevelBoxAfter(t, got, "moof", 1)
+	second := extractAllTrackBaseTimes(secondMoof)
+	if second[1] != 1000 {
+		t.Fatalf("second fragment decode time = %d, want 1000", second[1])
+	}
+	if !hasTestTopLevelBox(got, "mfra") {
+		t.Fatal("BuildSeekIndex did not append mfra")
+	}
+}
+
+func findTestTopLevelBox(t *testing.T, data []byte, typ string) []byte {
+	t.Helper()
+	return findTestTopLevelBoxAfter(t, data, typ, 0)
+}
+
+func findTestTopLevelBoxAfter(t *testing.T, data []byte, typ string, occurrence int) []byte {
+	t.Helper()
+	pos := 0
+	seen := 0
+	for pos+8 <= len(data) {
+		size := int(binary.BigEndian.Uint32(data[pos:]))
+		if size < 8 || pos+size > len(data) {
+			t.Fatalf("invalid fixture box at %d", pos)
+		}
+		if string(data[pos+4:pos+8]) == typ {
+			if seen == occurrence {
+				return data[pos : pos+size]
+			}
+			seen++
+		}
+		pos += size
+	}
+	t.Fatalf("top-level box %q occurrence %d not found", typ, occurrence)
+	return nil
+}
+
+func hasTestTopLevelBox(data []byte, typ string) bool {
+	pos := 0
+	for pos+8 <= len(data) {
+		size := int(binary.BigEndian.Uint32(data[pos:]))
+		if size < 8 || pos+size > len(data) {
+			return false
+		}
+		if string(data[pos+4:pos+8]) == typ {
+			return true
+		}
+		pos += size
+	}
+	return false
 }
