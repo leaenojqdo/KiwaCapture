@@ -309,6 +309,7 @@ func (ch *Channel) finalizeRecording(filename string) {
 		if err != nil {
 			ch.Error("move completed recording `%s`: %s", finalPath, err.Error())
 		} else {
+			finalPath = dst
 			ch.Info("completed recording moved to `%s`", dst)
 		}
 	}

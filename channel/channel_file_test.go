@@ -76,3 +76,25 @@ func TestInstallFinalizedOutputDoesNotOverwriteDifferentExistingFile(t *testing.
 		t.Fatalf("source recording was changed: %q", got)
 	}
 }
+
+
+func TestMoveRecordingToDirReturnsPathThatCanBeValidated(t *testing.T) {
+	root := t.TempDir()
+	completed := filepath.Join(root, "completed")
+	source := filepath.Join(root, "recording.mp4")
+	writeTestFile(t, source, "fragmented mp4 bytes")
+
+	moved, err := moveRecordingToDir(source, root, completed)
+	if err != nil {
+		t.Fatalf("moveRecordingToDir: %v", err)
+	}
+	if moved != filepath.Join(completed, "recording.mp4") {
+		t.Fatalf("moved path = %q", moved)
+	}
+	if err := validateFinalizedOutput(moved); err != nil {
+		t.Fatalf("moved output should validate at its new path: %v", err)
+	}
+	if _, err := os.Stat(source); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("source should no longer exist after move: %v", err)
+	}
+}
