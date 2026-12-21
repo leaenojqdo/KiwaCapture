@@ -215,6 +215,61 @@ func TestWatchVideoOnlySegmentsReportsPartialOnlyLLHLSPlaylist(t *testing.T) {
 }
 
 
+
+func TestParseMP4BoxesSupportsExtendedAndToEndSizes(t *testing.T) {
+	payload := []byte("extended payload")
+	extended := make([]byte, 16+len(payload))
+	binary.BigEndian.PutUint32(extended[:4], 1)
+	copy(extended[4:8], "free")
+	binary.BigEndian.PutUint64(extended[8:16], uint64(len(extended)))
+	copy(extended[16:], payload)
+
+	boxes, err := parseMP4Boxes(extended)
+	if err != nil {
+		t.Fatalf("parse extended-size box: %v", err)
+	}
+	if len(boxes) != 1 || boxes[0].typ != "free" || string(boxes[0].data[8:]) != string(payload) {
+		t.Fatalf("unexpected normalized extended box: %#v", boxes)
+	}
+
+	toEnd := make([]byte, 8+len(payload))
+	binary.BigEndian.PutUint32(toEnd[:4], 0)
+	copy(toEnd[4:8], "free")
+	copy(toEnd[8:], payload)
+	boxes, err = parseMP4Boxes(toEnd)
+	if err != nil {
+		t.Fatalf("parse size-to-end box: %v", err)
+	}
+	if len(boxes) != 1 || string(boxes[0].data[8:]) != string(payload) {
+		t.Fatalf("unexpected normalized size-to-end box: %#v", boxes)
+	}
+}
+
+func TestParseMP4BoxesRejectsTrailingAndTruncatedHeaders(t *testing.T) {
+	valid := makeMP4Box("free", []byte("payload"))
+	for _, data := range [][]byte{append(append([]byte(nil), valid...), 1, 2, 3), []byte{0, 0, 0, 1, 'f', 'r', 'e', 'e', 0, 0, 0}} {
+		if _, err := parseMP4Boxes(data); err == nil {
+			t.Fatalf("expected malformed box sequence to be rejected: %x", data)
+		}
+	}
+}
+
+func TestValidateTRUNBoxRejectsEmptyAndTruncatedSampleTables(t *testing.T) {
+	zeroSamples := makeMP4Box("trun", []byte{0, 0, 0, 0, 0, 0, 0, 0})
+	if err := validateTRUNBox(zeroSamples); err == nil {
+		t.Fatal("expected zero-sample trun to be rejected")
+	}
+	// One sample with sample_size present, but no corresponding 4-byte value.
+	truncated := makeMP4Box("trun", []byte{0, 0, 2, 0, 0, 0, 0, 1})
+	if err := validateTRUNBox(truncated); err == nil {
+		t.Fatal("expected truncated trun sample table to be rejected")
+	}
+	valid := makeMP4Box("trun", []byte{0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 10})
+	if err := validateTRUNBox(valid); err != nil {
+		t.Fatalf("valid trun rejected: %v", err)
+	}
+}
+
 // TestBuildSeekIndexNormalizesFragmentDecodeTimes builds a tiny fragmented MP4
 // with a non-zero decode-time origin and verifies the output starts at zero.
 func TestBuildSeekIndexNormalizesFragmentDecodeTimes(t *testing.T) {
