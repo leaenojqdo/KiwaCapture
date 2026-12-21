@@ -362,7 +362,10 @@ func (s *Stripchat) FetchStream(ctx context.Context, req *internal.Req, username
 	}
 
 	// Check if the user supplied an on-demand browser recovery hint (e.g. from Android WebView).
-	if hint, ok := ConsumeBrowserRecovery(username); ok {
+	// Keep the validated hint available until its short TTL expires. A monitor
+	// may call FetchStream again after pause/resume; consuming the hint here made
+	// the first recovery work but left the resumed capture without browser context.
+	if hint, ok := GetBrowserRecovery(username); ok {
 		recoveredInfo, recErr := buildStreamInfoFromRecoveryHint(ctx, hint, cfg)
 		if recErr == nil && recoveredInfo != nil {
 			recoveredInfo.RecoveryWarnings = append(recoveredInfo.RecoveryWarnings,
