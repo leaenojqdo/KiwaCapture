@@ -1163,25 +1163,33 @@ func ValidateFragmentedMP4MediaSegment(data []byte) error {
 		return fmt.Errorf("parse media segment boxes: %w", err)
 	}
 	hasMoof, hasMdat := false, false
+	pendingMoof := false
 	for _, box := range boxes {
 		switch box.typ {
 		case "moof":
+			if pendingMoof {
+				return fmt.Errorf("media segment contains a moof without a following mdat")
+			}
 			hasMoof = true
 			if err := validateFragmentMoof(box.data); err != nil {
 				return err
 			}
+			pendingMoof = true
 		case "mdat":
 			if len(box.data) <= 8 {
 				return fmt.Errorf("media segment contains an empty mdat box")
 			}
 			hasMdat = true
+			if pendingMoof {
+				pendingMoof = false
+			}
 		}
 	}
 	if !hasMoof {
 		return fmt.Errorf("media segment has no moof box")
 	}
-	if !hasMdat {
-		return fmt.Errorf("media segment has no non-empty mdat box")
+	if !hasMdat || pendingMoof {
+		return fmt.Errorf("media segment has no complete moof/mdat pair")
 	}
 	return nil
 }
