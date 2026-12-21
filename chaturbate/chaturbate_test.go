@@ -285,6 +285,16 @@ func TestBuildSeekIndexNormalizesFragmentDecodeTimes(t *testing.T) {
 	if err := ValidateFragmentedMP4MediaSegment([]byte("not an mp4 fragment")); err == nil {
 		t.Fatal("expected malformed media segment to be rejected")
 	}
+	if err := ValidateFragmentedMP4Recording(path + ".missing"); err == nil {
+		t.Fatal("expected missing recording to be rejected")
+	}
+	truncated := filepath.Join(t.TempDir(), "truncated.mp4")
+	if err := os.WriteFile(truncated, append(append([]byte(nil), init...), 0, 0, 0, 32, 'm', 'o', 'o', 'f'), 0600); err != nil {
+		t.Fatalf("write truncated fixture: %v", err)
+	}
+	if err := ValidateFragmentedMP4Recording(truncated); err == nil {
+		t.Fatal("expected truncated top-level box to be rejected")
+	}
 }
 
 func findTestTopLevelBox(t *testing.T, data []byte, typ string) []byte {

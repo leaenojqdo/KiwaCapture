@@ -628,7 +628,7 @@ func BuildSeekIndex(path string) error {
 		if p.version == 1 {
 			var buf [8]byte
 			if _, err := f.ReadAt(buf[:], p.fileOffset); err != nil {
-				continue
+				return fmt.Errorf("read 64-bit tfdt at %d: %w", p.fileOffset, err)
 			}
 			cur := binary.BigEndian.Uint64(buf[:])
 			if cur >= minT {
@@ -642,7 +642,7 @@ func BuildSeekIndex(path string) error {
 		} else {
 			var buf [4]byte
 			if _, err := f.ReadAt(buf[:], p.fileOffset); err != nil {
-				continue
+				return fmt.Errorf("read 32-bit tfdt at %d: %w", p.fileOffset, err)
 			}
 			cur := uint64(binary.BigEndian.Uint32(buf[:]))
 			if cur >= minT {
