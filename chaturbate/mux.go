@@ -1304,8 +1304,8 @@ func ValidateFragmentedMP4Recording(path string) error {
 // scanSidxForIndex extracts the track reference, timescale, and file offset of
 // earliest_presentation_time from a complete top-level sidx box.
 func scanSidxForIndex(box []byte, fileOffset int64) (*sidxPatch, error) {
-	if len(box) < 24 || string(box[4:8]) != "sidx" {
-		return nil, fmt.Errorf("invalid or truncated sidx box")
+	if len(box) < 8 || string(box[4:8]) != "sidx" {
+		return nil, fmt.Errorf("invalid sidx box")
 	}
 	version := box[8]
 	trackID := binary.BigEndian.Uint32(box[12:16])
@@ -1315,12 +1315,12 @@ func scanSidxForIndex(box []byte, fileOffset int64) (*sidxPatch, error) {
 	}
 	switch version {
 	case 0:
-		if len(box) < 24 {
+		if len(box) < 32 {
 			return nil, fmt.Errorf("truncated version-0 sidx")
 		}
 		return &sidxPatch{fileOffset: fileOffset + 20, version: 0, trackID: trackID, timescale: timescale}, nil
 	case 1:
-		if len(box) < 28 {
+		if len(box) < 36 {
 			return nil, fmt.Errorf("truncated version-1 sidx")
 		}
 		return &sidxPatch{fileOffset: fileOffset + 20, version: 1, trackID: trackID, timescale: timescale}, nil
