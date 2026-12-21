@@ -470,25 +470,36 @@ func zeroDurationsInTrak(trakBox []byte) []byte {
 // rewriteAudioMoofTrackID returns a copy of segment bytes with all track ID
 // references changed to 2.  This covers tfhd inside moof/traf and also any
 // top-level sidx.reference_ID box (CMAF segments often start with sidx).
+// boxHeaderInBytes returns a box's encoded size, header length and type.
+func boxHeaderInBytes(data []byte, pos int) (int, int, string, bool) {
+	if pos < 0 || len(data)-pos < 8 { return 0,0,"",false }
+	size32:=binary.BigEndian.Uint32(data[pos:pos+4])
+	typ:=string(data[pos+4:pos+8])
+	header:=8
+	var size uint64
+	switch size32 {
+	case 0: size=uint64(len(data)-pos)
+	case 1:
+		if len(data)-pos<16{return 0,0,"",false}
+		header=16
+		size=binary.BigEndian.Uint64(data[pos+8:pos+16])
+	default:size=uint64(size32)
+	}
+	if size<uint64(header)||size>uint64(len(data)-pos)||size>uint64(^uint(0)>>1){return 0,0,"",false}
+	return int(size),header,typ,true
+}
+
 func rewriteAudioMoofTrackID(data []byte) []byte {
-	result := make([]byte, len(data))
-	copy(result, data)
-	pos := 0
-	for pos+8 <= len(result) {
-		size := int(binary.BigEndian.Uint32(result[pos:]))
-		if size < 8 || pos+size > len(result) {
-			break
-		}
-		switch string(result[pos+4 : pos+8]) {
+	result:=append([]byte(nil),data...)
+	for pos:=0;pos<len(result); {
+		size,header,typ,ok:=boxHeaderInBytes(result,pos);if !ok{break}
+		switch typ {
 		case "sidx":
-			// sidx: [4 size][4 "sidx"][1 version][3 flags][4 reference_ID]
-			if pos+16 <= len(result) {
-				binary.BigEndian.PutUint32(result[pos+12:], 2)
-			}
+			if size>=header+8 { binary.BigEndian.PutUint32(result[pos+header+4:],2) }
 		case "moof":
-			scanAndPatchTfhd(result[pos+8:pos+size], 2)
+			scanAndPatchTfhd(result[pos+header:pos+size],2)
 		}
-		pos += size
+		pos+=size
 	}
 	return result
 }
@@ -497,27 +508,16 @@ func rewriteAudioMoofTrackID(data []byte) []byte {
 // the first tfhd box it finds, setting track_id = newID.
 // data is modified in-place.
 func scanAndPatchTfhd(data []byte, newID uint32) bool {
-	pos := 0
-	for pos+8 <= len(data) {
-		size := int(binary.BigEndian.Uint32(data[pos:]))
-		if size < 8 || pos+size > len(data) {
-			break
-		}
-		boxType := string(data[pos+4 : pos+8])
-		switch boxType {
+	for pos:=0;pos<len(data); {
+		size,header,typ,ok:=boxHeaderInBytes(data,pos);if !ok{return false}
+		switch typ {
 		case "tfhd":
-			// tfhd: [4 size][4 "tfhd"][1 version][3 flags][4 track_id]
-			if pos+16 <= len(data) {
-				binary.BigEndian.PutUint32(data[pos+12:], newID)
-			}
-			return true
-		case "moof", "traf":
-			// Recurse into container box children (skip the 8-byte header)
-			if scanAndPatchTfhd(data[pos+8:pos+size], newID) {
-				return true
-			}
+			if size>=header+8 { binary.BigEndian.PutUint32(data[pos+header+4:],newID);return true }
+			return false
+		case "moof","traf":
+			if scanAndPatchTfhd(data[pos+header:pos+size],newID){return true}
 		}
-		pos += size
+		pos+=size
 	}
 	return false
 }
