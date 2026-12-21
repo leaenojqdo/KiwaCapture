@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/HeapOfChaos/goondvr/entity"
@@ -240,6 +241,120 @@ func TestStripchatMediaRedirectDoesNotLeakCookieAcrossDomains(t *testing.T) {
 	}
 	if redirectedCookie != "" {
 		t.Fatalf("redirected request leaked cookie: %q", redirectedCookie)
+	}
+}
+
+func TestStripchatMediaHeadersAndCookiesStayWithinAuthorizedHosts(t *testing.T) {
+	requestContext := StripchatMediaRequestContext{
+		TopLevelURL:            "https://stripchat.com/demo",
+		Referer:                "https://stripchat.com/demo",
+		Origin:                 "https://stripchat.com",
+		UserAgent:              "WebView-Stripchat-Test-UA",
+		AllowThirdPartyCookies: true,
+		Cookies: []StripchatMediaCookieSnapshot{{
+			SourceURL:     "https://media-hls.doppiocdn.net/hls/demo/master.m3u8",
+			SetCookieInfo: "media_session=test-value; Domain=.doppiocdn.net; Path=/hls/demo; Secure; SameSite=None",
+		}},
+	}
+	req := NewStripchatMediaReq(requestContext)
+	seen := map[string]http.Header{}
+	req.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		seen[r.URL.Host+r.URL.Path] = r.Header.Clone()
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody, Request: r}, nil
+	})
+	for _, target := range []string{
+		"https://media-hls.doppiocdn.net/hls/demo/master.m3u8",
+		"https://attacker.example/hls/demo/segment.ts",
+	} {
+		if _, err := req.GetBytes(context.Background(), target); err != nil {
+			t.Fatalf("GET %s: %v", target, err)
+		}
+	}
+	authorized := seen["media-hls.doppiocdn.net/hls/demo/master.m3u8"]
+	if authorized.Get("Referer") != "https://stripchat.com/demo" || authorized.Get("Origin") != "https://stripchat.com" || authorized.Get("User-Agent") != "WebView-Stripchat-Test-UA" || authorized.Get("Cookie") != "media_session=test-value" {
+		t.Fatalf("authorized CDN headers/cookie missing or changed: referer=%q origin=%q ua=%q cookie=%q", authorized.Get("Referer"), authorized.Get("Origin"), authorized.Get("User-Agent"), authorized.Get("Cookie"))
+	}
+	for _, name := range []string{"Referer", "Origin", "User-Agent", "Cookie"} {
+		if got := seen["attacker.example/hls/demo/segment.ts"].Get(name); got != "" {
+			t.Fatalf("external destination received %s: %q", name, got)
+		}
+	}
+}
+
+func TestStripchatMediaRedirectReappliesHeadersOnlyForAuthorizedCDN(t *testing.T) {
+	requestContext := StripchatMediaRequestContext{
+		TopLevelURL:            "https://stripchat.com/demo",
+		Referer:                "https://stripchat.com/demo",
+		Origin:                 "https://stripchat.com",
+		UserAgent:              "WebView-Stripchat-Test-UA",
+		AllowThirdPartyCookies: true,
+		Cookies: []StripchatMediaCookieSnapshot{{
+			SourceURL:     "https://media-hls.doppiocdn.net/hls/demo/master.m3u8",
+			SetCookieInfo: "media_session=test-value; Domain=.doppiocdn.net; Path=/hls/demo; Secure; SameSite=None",
+		}},
+	}
+	for _, target := range []string{
+		"https://edge-hls.doppiocdn.net/hls/demo/segment.ts",
+		"https://attacker.example/hls/demo/segment.ts",
+	} {
+		t.Run(target, func(t *testing.T) {
+			req := NewStripchatMediaReq(requestContext)
+			var seen []http.Header
+			req.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				seen = append(seen, r.Header.Clone())
+				if len(seen) == 1 {
+					return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": []string{target}}, Body: http.NoBody, Request: r}, nil
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody, Request: r}, nil
+			})
+			if _, err := req.GetBytes(context.Background(), "https://media-hls.doppiocdn.net/hls/demo/master.m3u8"); err != nil {
+				t.Fatal(err)
+			}
+			if len(seen) != 2 {
+				t.Fatalf("redirect request count = %d, want 2", len(seen))
+			}
+			destination := seen[1]
+			if strings.Contains(target, ".doppiocdn.net/") {
+				if destination.Get("Referer") != requestContext.Referer || destination.Get("Origin") != requestContext.Origin || destination.Get("User-Agent") != requestContext.UserAgent || destination.Get("Cookie") != "media_session=test-value" {
+					t.Fatalf("authorized CDN redirect lost scoped headers/cookie: referer=%q origin=%q ua=%q cookie=%q", destination.Get("Referer"), destination.Get("Origin"), destination.Get("User-Agent"), destination.Get("Cookie"))
+				}
+				return
+			}
+			for _, name := range []string{"Referer", "Origin", "User-Agent", "Cookie"} {
+				if got := destination.Get(name); got != "" {
+					t.Fatalf("external redirect received %s: %q", name, got)
+				}
+			}
+		})
+	}
+}
+
+func TestStripchatMediaUsesOnlyMatchingAuthorizedOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		origin string
+		want   string
+	}{
+		{name: "matching origin", origin: "https://www.stripchat.com", want: "https://www.stripchat.com"},
+		{name: "external origin", origin: "https://attacker.example", want: "https://www.stripchat.com"},
+		{name: "mismatched authorized origin", origin: "https://stripchat.com", want: "https://www.stripchat.com"},
+		{name: "origin with path", origin: "https://www.stripchat.com/other", want: "https://www.stripchat.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := NewStripchatMediaReq(StripchatMediaRequestContext{
+				TopLevelURL: "https://www.stripchat.com/demo",
+				Referer:     "https://www.stripchat.com/demo",
+				Origin:      tc.origin,
+			})
+			httpReq, cancel, err := req.CreateRequest(context.Background(), "https://media-hls.doppiocdn.net/hls/demo/master.m3u8")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cancel()
+			if got := httpReq.Header.Get("Origin"); got != tc.want {
+				t.Fatalf("Origin = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

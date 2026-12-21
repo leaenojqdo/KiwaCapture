@@ -27,6 +27,7 @@ type Req struct {
 	service        string // optional service hint: "chaturbate", "stripchat", or "" (derived from host)
 	mediaOrigin    string
 	mediaUserAgent string
+	stripchatMedia bool
 }
 
 func newHTTPClient() *http.Client {
@@ -113,17 +114,20 @@ func NewMediaReqWithReferer(referer string, config ...*entity.Config) *Req {
 func NewStripchatMediaReq(requestContext StripchatMediaRequestContext, config ...*entity.Config) *Req {
 	cfg := runtimeConfig(config)
 	referer := strings.TrimSpace(requestContext.Referer)
-	refererURL, refererErr := url.Parse(referer)
-	if refererErr != nil || !strings.EqualFold(refererURL.Scheme, "https") || !isAllowedStripchatPageHost(refererURL.Hostname()) {
-		referer = cfg.EffectiveStripchatDomain()
+	if !isAllowedStripchatPageURL(referer) {
+		referer = "https://stripchat.com/"
 	}
-	refererURL, _ = url.Parse(referer)
-	origin := ""
-	if refererURL != nil && refererURL.Scheme != "" && refererURL.Host != "" {
-		origin = refererURL.Scheme + "://" + refererURL.Host
+	refererURL, _ := url.Parse(referer)
+	derivedOrigin := refererURL.Scheme + "://" + refererURL.Host
+	origin := derivedOrigin
+	if candidate := strings.TrimSpace(requestContext.Origin); isAllowedStripchatOrigin(candidate) {
+		originURL, _ := url.Parse(candidate)
+		if originURL != nil && strings.EqualFold(originURL.Scheme, refererURL.Scheme) && strings.EqualFold(originURL.Host, refererURL.Host) {
+			origin = originURL.Scheme + "://" + originURL.Host
+		}
 	}
 	topLevelURL := strings.TrimSpace(requestContext.TopLevelURL)
-	if top, err := url.Parse(topLevelURL); err != nil || !strings.EqualFold(top.Scheme, "https") || !isAllowedStripchatPageHost(top.Hostname()) {
+	if !isAllowedStripchatPageURL(topLevelURL) {
 		topLevelURL = referer
 	}
 	jar := newStripchatCookieJar(topLevelURL, requestContext.AllowThirdPartyCookies)
@@ -134,6 +138,23 @@ func NewStripchatMediaReq(requestContext StripchatMediaRequestContext, config ..
 	}
 	client := newHTTPClient()
 	client.Jar = jar
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("too many redirects (%d): %w", len(via), ErrRedirectRejected)
+		}
+		// Remove the copied Cookie header; net/http will apply the scoped jar
+		// after this callback for this redirect target.
+		req.Header.Del("Cookie")
+		if isAllowedStripchatMediaURL(req.URL) {
+			applyStripchatMediaHeaders(req, referer, origin, userAgent, cfg.EffectiveStripchatUserAgent())
+		} else {
+			req.Header.Del("Referer")
+			req.Header.Del("Origin")
+			req.Header.Del("User-Agent")
+			req.Header.Del("Authorization")
+		}
+		return nil
+	}
 	return &Req{
 		Config:         cfg,
 		client:         client,
@@ -142,6 +163,7 @@ func NewStripchatMediaReq(requestContext StripchatMediaRequestContext, config ..
 		referer:        referer,
 		mediaOrigin:    origin,
 		mediaUserAgent: userAgent,
+		stripchatMedia: true,
 	}
 }
 
@@ -336,6 +358,10 @@ func (h *Req) DoRequest(req *http.Request) (string, error) {
 // per-service isolation for cookies, User-Agent, and Referer/Origin.
 func (h *Req) SetRequestHeaders(req *http.Request) {
 	cfg := h.config()
+	if h.stripchatMedia {
+		applyStripchatMediaHeaders(req, h.referer, h.mediaOrigin, h.mediaUserAgent, cfg.EffectiveStripchatUserAgent())
+		return
+	}
 	if h.isMedia {
 		ref := h.referer
 		if ref == "" {
@@ -387,6 +413,26 @@ func (h *Req) SetRequestHeaders(req *http.Request) {
 		}
 	} else {
 		req.Header.Del("Cookie")
+	}
+}
+
+func applyStripchatMediaHeaders(req *http.Request, referer, origin, browserUA, fallbackUA string) {
+	if !isAllowedStripchatMediaURL(req.URL) {
+		req.Header.Del("Referer")
+		req.Header.Del("Origin")
+		req.Header.Del("User-Agent")
+		return
+	}
+	req.Header.Set("Referer", referer)
+	req.Header.Set("Origin", origin)
+	ua := browserUA
+	if ua == "" {
+		ua = fallbackUA
+	}
+	if ua == "" {
+		req.Header.Del("User-Agent")
+	} else {
+		req.Header.Set("User-Agent", ua)
 	}
 }
 

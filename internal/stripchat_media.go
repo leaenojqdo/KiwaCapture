@@ -48,7 +48,7 @@ func newStripchatCookieJar(topLevel string, allowThirdPartyCookies bool) *stripc
 func (j *stripchatCookieJar) SetCookies(_ *url.URL, _ []*http.Cookie) {}
 
 func (j *stripchatCookieJar) Cookies(u *url.URL) []*http.Cookie {
-	if u == nil || !isAllowedStripchatMediaHost(u.Hostname()) || !strings.EqualFold(u.Scheme, "https") {
+	if !isAllowedStripchatMediaURL(u) {
 		return nil
 	}
 	if j.topLevelURL != nil && !sameStripchatSite(j.topLevelURL.Hostname(), u.Hostname()) && !j.allowThirdPartyCookies {
@@ -63,7 +63,7 @@ func (j *stripchatCookieJar) seedSnapshots(snapshots []StripchatMediaCookieSnaps
 			break
 		}
 		source, err := url.Parse(strings.TrimSpace(snapshot.SourceURL))
-		if err != nil || !strings.EqualFold(source.Scheme, "https") || !isAllowedStripchatMediaHost(source.Hostname()) {
+		if err != nil || !isAllowedStripchatMediaURL(source) {
 			continue
 		}
 		cookie, err := http.ParseSetCookie(strings.TrimSpace(snapshot.SetCookieInfo))
@@ -112,6 +112,24 @@ func mediaSiteRoot(host string) string {
 
 func isAllowedStripchatMediaHost(host string) bool {
 	return mediaSiteRoot(host) != ""
+}
+
+func isAllowedStripchatMediaURL(u *url.URL) bool {
+	return u != nil && strings.EqualFold(u.Scheme, "https") && u.User == nil &&
+		(u.Port() == "" || u.Port() == "443") && isAllowedStripchatMediaHost(u.Hostname())
+}
+
+func isAllowedStripchatPageURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && strings.EqualFold(u.Scheme, "https") && u.User == nil &&
+		(u.Port() == "" || u.Port() == "443") && isAllowedStripchatPageHost(u.Hostname())
+}
+
+func isAllowedStripchatOrigin(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && strings.EqualFold(u.Scheme, "https") && u.User == nil &&
+		(u.Port() == "" || u.Port() == "443") && isAllowedStripchatPageHost(u.Hostname()) &&
+		(u.Path == "" || u.Path == "/") && u.RawQuery == "" && u.Fragment == ""
 }
 
 func isAllowedStripchatPageHost(host string) bool {
