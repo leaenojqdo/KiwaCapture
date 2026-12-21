@@ -1,3 +1,5 @@
+import java.util.zip.ZipFile
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -5,7 +7,41 @@ plugins {
 }
 
 val engineAarFile = file("libs/KiwaCaptureEngine.aar")
-val hasEngineAar = engineAarFile.exists()
+val hasEngineAar = engineAarFile.isFile
+
+// Debug/Robolectric builds may run without the native engine so UI tests can
+// execute in IDEs and cloud previews. A Release APK must never silently omit it.
+val verifyEngineAarForRelease = tasks.register("verifyEngineAarForRelease") {
+    group = "verification"
+    description = "Verifies that the ARM64 gomobile engine is bundled before a Release build."
+
+    doLast {
+        if (!engineAarFile.isFile) {
+            throw GradleException(
+                "KiwaCaptureEngine.aar is missing. Generate it with gomobile bind " +
+                    "and place it at app/libs/KiwaCaptureEngine.aar before building Release. " +
+                    "A Release APK without libgojni.so is not a functional KiwaCapture build."
+            )
+        }
+
+        ZipFile(engineAarFile).use { aar ->
+            val classes = aar.getEntry("classes.jar")
+            val nativeEngine = aar.getEntry("jni/arm64-v8a/libgojni.so")
+            if (classes == null || classes.size <= 0L) {
+                throw GradleException("KiwaCaptureEngine.aar has no valid classes.jar.")
+            }
+            if (nativeEngine == null || nativeEngine.size <= 0L) {
+                throw GradleException(
+                    "KiwaCaptureEngine.aar has no ARM64 native engine at jni/arm64-v8a/libgojni.so."
+                )
+            }
+        }
+    }
+}
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn(verifyEngineAarForRelease)
+}
 
 val appVersionName = System.getenv("KIWA_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.1.0"
 val appVersionCode = System.getenv("KIWA_VERSION_CODE")?.toIntOrNull()?.takeIf { it > 0 } ?: 1
