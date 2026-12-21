@@ -180,5 +180,6 @@ jobs:
           path: |
             ${{ runner.temp }}/KiwaCapture-v${{ steps.version.outputs.name }}-arm64.apk
             ${{ runner.temp }}/KiwaCapture-v${{ steps.version.outputs.name }}-arm64.apk.sha256
+            app/libs/KiwaCaptureEngine.aar
           if-no-files-found: error
           retention-days: 14
