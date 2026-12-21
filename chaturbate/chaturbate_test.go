@@ -200,7 +200,9 @@ func TestWatchVideoOnlySegmentsReportsPartialOnlyLLHLSPlaylist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FetchPlaylist failed: %v", err)
 	}
-	err = playlist.WatchSegments(context.Background(), func([]byte, float64) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err = playlist.WatchSegments(ctx, func([]byte, float64) error {
 		t.Fatal("partial-only playlist must not be silently treated as a captured recording")
 		return nil
 	})

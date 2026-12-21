@@ -899,7 +899,16 @@ func (p *Playlist) watchVideoOnlySegments(ctx context.Context, handler WatchHand
 			return fmt.Errorf("cast to media playlist")
 		}
 		consecutiveErrors = 0
-		if len(playlist.Segments) == 0 && strings.Contains(decodedBody, "#EXT-X-PART:") {
+		// grafov/m3u8 may leave nil slots in Segments after LL-HLS PART
+		// tags have been removed. len(Segments) is therefore not a reliable
+		// indication that a complete media segment is available.
+		completeSegments := 0
+		for _, segment := range playlist.Segments {
+			if segment != nil {
+				completeSegments++
+			}
+		}
+		if completeSegments == 0 && strings.Contains(decodedBody, "#EXT-X-PART:") {
 			return fmt.Errorf("LL-HLS playlist contains partial segments only; partial-segment capture is not implemented")
 		}
 
