@@ -15,10 +15,13 @@ on:
 permissions:
   contents: read
 
+env:
+  GOTOOLCHAIN: local
+
 jobs:
   build-signed-apk:
     name: Build Go AAR, run tests, and upload signed ARM64 Release APK
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,21 +29,37 @@ jobs:
       - name: Resolve version
         id: version
         shell: bash
+        env:
+          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
         run: |
-          VER="${{ github.event.inputs.version_name || '0.1.0' }}"
-          CODE="${{ github.event.inputs.version_code || github.run_number }}"
-          if [[ -z "$VER" ]]; then VER="0.1.0"; fi
-          if [[ ! "$CODE" =~ ^[0-9]+$ || "$CODE" -le 0 ]]; then CODE="${{ github.run_number }}"; fi
+          set -euo pipefail
+          VER="${INPUT_VERSION_NAME:-0.1.0}"
+          CODE="${INPUT_VERSION_CODE:-$GITHUB_RUN_NUMBER}"
+          if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: version_name must be a safe semantic version such as 0.1.2 or 0.1.2-rc.1."
+            exit 1
+          fi
+          if [[ ! "$CODE" =~ ^[0-9]{1,10}$ ]] || [[ "$CODE" =~ ^0+$ ]] || (( 10#$CODE > 2100000000 )); then
+            CODE="$GITHUB_RUN_NUMBER"
+          fi
           echo "name=$VER" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.26.0'
           cache: true
 
-      - name: Run Go unit and race tests
+      - name: Install pinned gomobile and gobind
+        run: |
+          go get -tool golang.org/x/mobile/cmd/gobind@v0.0.0-20261210021432-8278c22f72ca
+          go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261210021432-8278c22f72ca
+          go install golang.org/x/mobile/cmd/gobind@v0.0.0-20261210021432-8278c22f72ca
+          echo "$HOME/go/bin" >> "$GITHUB_PATH"
+
+      - name: Run Go unit and race tests with the release dependency graph
         run: |
           go test ./...
           go test -race ./engine ./channel ./chaturbate ./stripchat ./internal
@@ -63,16 +82,16 @@ jobs:
       - name: Set up Android SDK and NDK
         uses: android-actions/setup-android@v3
         with:
-          packages: 'ndk;27.2.12479018'
+          packages: 'platform-tools;platforms;android-36;build-tools;36.0.0;ndk;27.2.12479018'
 
       - name: Build KiwaCaptureEngine.aar (ARM64)
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
         run: |
-          go get -tool golang.org/x/mobile/cmd/gobind
-          go install golang.org/x/mobile/cmd/gomobile@latest
-          export PATH="$HOME/go/bin:$PATH"
-          gomobile init
+          # gomobile bind checks for the directory created by "gomobile init".
+          # The AAR target does not use OpenAL, so create the empty toolchain
+          # marker and use the explicitly pinned gobind installed above.
+          mkdir -p "$(go env GOPATH)/pkg/gomobile"
           mkdir -p app/libs
           gomobile bind -v -target=android/arm64 -javapkg=com.kiwacapture.engine -o app/libs/KiwaCaptureEngine.aar ./engine
 
@@ -88,28 +107,60 @@ jobs:
           mkdir -p "$RUNNER_TEMP/aar_inspect"
           unzip -o "$AAR" classes.jar -d "$RUNNER_TEMP/aar_inspect" >/dev/null
           JAR="$RUNNER_TEMP/aar_inspect/classes.jar"
-          mapfile -t ENGINE_CLASSES < <(jar tf "$JAR" | grep -E '^com/kiwacapture/engine/(engine/)?Engine\.class$' || true)
-          if [[ "${#ENGINE_CLASSES[@]}" -eq 0 ]]; then
-            echo "ERROR: gomobile did not generate the expected Engine binding class."
+
+          # gomobile emits a factory class (Engine) and a concrete instance
+          # wrapper (Engine_). Kotlin calls newEngine() on the former and
+          # resolves all Engine methods on the returned Engine_ instance.
+          FACTORY_PATH="com/kiwacapture/engine/engine/Engine.class"
+          INSTANCE_PATH="com/kiwacapture/engine/engine/Engine_.class"
+          if ! jar tf "$JAR" | grep -Fxq "$FACTORY_PATH"; then
+            echo "ERROR: generated AAR is missing $FACTORY_PATH"
+            jar tf "$JAR" | grep 'com/kiwacapture/engine' || true
+            exit 1
+          fi
+          if ! jar tf "$JAR" | grep -Fxq "$INSTANCE_PATH"; then
+            echo "ERROR: generated AAR is missing $INSTANCE_PATH"
             jar tf "$JAR" | grep 'com/kiwacapture/engine' || true
             exit 1
           fi
 
-          : > "$RUNNER_TEMP/engine-signatures.txt"
-          for CLASS_PATH in "${ENGINE_CLASSES[@]}"; do
-            CLASS_NAME="${CLASS_PATH%.class}"
-            CLASS_NAME="${CLASS_NAME//\//.}"
-            javap -public -cp "$JAR" "$CLASS_NAME" >> "$RUNNER_TEMP/engine-signatures.txt"
-          done
+          FACTORY_CLASS="com.kiwacapture.engine.engine.Engine"
+          INSTANCE_CLASS="com.kiwacapture.engine.engine.Engine_"
+          javap -public -cp "$JAR" "$FACTORY_CLASS" > "$RUNNER_TEMP/engine-factory-signatures.txt"
+          javap -public -cp "$JAR" "$INSTANCE_CLASS" > "$RUNNER_TEMP/engine-instance-signatures.txt"
 
-          for METHOD in newEngine start addChannel updateChannel setChannelEnabled startRecording stopRecording removeChannel getSnapshotJSON drainEventsJSON getCompletedFilesJSON deleteCompletedFile getRecoveryFilesJSON deleteRecoveryFile submitBrowserRecoveryJSON close; do
-            if ! grep -Eiq "(^|[[:space:]])${METHOD}\(" "$RUNNER_TEMP/engine-signatures.txt"; then
-              echo "ERROR: generated AAR is missing bridge method: $METHOD"
-              cat "$RUNNER_TEMP/engine-signatures.txt"
+          if ! grep -Fq 'newEngine(java.lang.String)' "$RUNNER_TEMP/engine-factory-signatures.txt"; then
+            echo "ERROR: factory class is missing newEngine(String)."
+            cat "$RUNNER_TEMP/engine-factory-signatures.txt"
+            exit 1
+          fi
+
+          require_instance_signature() {
+            local signature="$1"
+            if ! grep -Fq "$signature" "$RUNNER_TEMP/engine-instance-signatures.txt"; then
+              echo "ERROR: generated Engine_ is missing expected Kotlin bridge signature: $signature"
+              cat "$RUNNER_TEMP/engine-instance-signatures.txt"
               exit 1
             fi
-          done
-          echo "AAR native payload and all Kotlin reflection bridge methods verified."
+          }
+
+          require_instance_signature 'start()'
+          require_instance_signature 'addChannel(java.lang.String)'
+          require_instance_signature 'updateChannel(java.lang.String)'
+          require_instance_signature 'setChannelEnabled(java.lang.String, boolean)'
+          require_instance_signature 'startRecording(java.lang.String)'
+          require_instance_signature 'stopRecording(java.lang.String)'
+          require_instance_signature 'removeChannel(java.lang.String)'
+          require_instance_signature 'getSnapshotJSON()'
+          require_instance_signature 'drainEventsJSON()'
+          require_instance_signature 'getCompletedFilesJSON()'
+          require_instance_signature 'deleteCompletedFile(java.lang.String, long, long)'
+          require_instance_signature 'getRecoveryFilesJSON()'
+          require_instance_signature 'deleteRecoveryFile(java.lang.String, long, long)'
+          require_instance_signature 'submitBrowserRecoveryJSON(java.lang.String)'
+          require_instance_signature 'close()'
+
+          echo "AAR native payload, factory, and all 15 Kotlin reflection bridge signatures verified."
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -168,18 +219,20 @@ jobs:
           fi
           "$APKSIGNER" verify --verbose --print-certs "$SIGNED_APK"
           APK_NAME="KiwaCapture-v${KIWA_VERSION_NAME}-arm64.apk"
-          cp "$SIGNED_APK" "$RUNNER_TEMP/$APK_NAME"
-          cd "$RUNNER_TEMP"
-          sha256sum "$APK_NAME" > "$APK_NAME.sha256"
-          cat "$APK_NAME.sha256"
+          ARTIFACT_DIR="$RUNNER_TEMP/kiwacapture-release"
+          mkdir -p "$ARTIFACT_DIR"
+          cp "$SIGNED_APK" "$ARTIFACT_DIR/$APK_NAME"
+          cp app/libs/KiwaCaptureEngine.aar "$ARTIFACT_DIR/KiwaCaptureEngine.aar"
+          (
+            cd "$ARTIFACT_DIR"
+            sha256sum "$APK_NAME" > "$APK_NAME.sha256"
+            cat "$APK_NAME.sha256"
+          )
 
       - name: Upload signed ARM64 APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: KiwaCapture-v${{ steps.version.outputs.name }}-arm64-signed
-          path: |
-            ${{ runner.temp }}/KiwaCapture-v${{ steps.version.outputs.name }}-arm64.apk
-            ${{ runner.temp }}/KiwaCapture-v${{ steps.version.outputs.name }}-arm64.apk.sha256
-            app/libs/KiwaCaptureEngine.aar
+          path: ${{ runner.temp }}/kiwacapture-release/*
           if-no-files-found: error
           retention-days: 14

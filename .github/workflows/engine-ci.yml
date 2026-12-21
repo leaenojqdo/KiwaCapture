@@ -6,10 +6,13 @@ on:
 permissions:
   contents: read
 
+env:
+  GOTOOLCHAIN: local
+
 jobs:
   verify:
     name: Verify Go engine and Android dependency graph
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -17,10 +20,17 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.26.0'
           cache: true
 
-      - name: Run all Go tests
+      - name: Install pinned gomobile and gobind
+        run: |
+          go get -tool golang.org/x/mobile/cmd/gobind@v0.0.0-20261210021432-8278c22f72ca
+          go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261210021432-8278c22f72ca
+          go install golang.org/x/mobile/cmd/gobind@v0.0.0-20261210021432-8278c22f72ca
+          echo "$HOME/go/bin" >> "$GITHUB_PATH"
+
+      - name: Run all Go tests with the Android binding dependency graph
         run: go test ./...
 
       - name: Run race tests on engine packages
@@ -45,23 +55,15 @@ jobs:
       - name: Set up Android SDK and NDK
         uses: android-actions/setup-android@v3
         with:
-          packages: 'ndk;27.2.12479018'
-
-      - name: Install gomobile build tools
-        run: |
-          go get -tool golang.org/x/mobile/cmd/gobind
-          go install golang.org/x/mobile/cmd/gomobile@latest
-          echo "$HOME/go/bin" >> "$GITHUB_PATH"
-
-      - name: Initialize gomobile
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
-        run: gomobile init
+          packages: 'platform-tools;platforms;android-36;build-tools;36.0.0;ndk;27.2.12479018'
 
       - name: Bind Android ARM64 AAR
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
         run: |
+          # Match the toolchain directory normally created by gomobile init.
+          # OpenAL is not used by this Go library binding.
+          mkdir -p "$(go env GOPATH)/pkg/gomobile"
           gomobile bind -v -target=android/arm64 -javapkg=com.kiwacapture.engine -o "$RUNNER_TEMP/KiwaCaptureEngine.aar" ./engine
 
       - name: Upload engine AAR proof of concept
