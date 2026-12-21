@@ -548,7 +548,7 @@ class EngineCoordinator(
                 appendLog(
                     channelId,
                     LogSeverity.INFO,
-                    "Recuperación Stripchat enviada al motor (${resourceUrls.size} URLs observadas)."
+                    "Solicitud de recuperación Stripchat aceptada por el bridge (${resourceUrls.size} URLs). Pendiente de que el motor capture el canal."
                 )
             }.onFailure { err ->
                 appendLog(channelId, LogSeverity.ERROR, "Fallo enviando recuperación Stripchat: ${err.message}")

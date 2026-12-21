@@ -87,6 +87,18 @@
     <string name="profile_stripchat_title">Perfil Stripchat</string>
     <string name="profile_isolation_note">Las cookies y el User-Agent de cada sitio se mantienen estrictamente separados y nunca se envían a CDNs ni al otro servicio.</string>
     <string name="stripchat_recovery_title">Recuperación Stripchat · %1$s</string>
-    <string name="stripchat_recovery_firefox_notice">WebView aislado bajo demanda: no comparte automáticamente cookies ni sesiones con Firefox y se destruye al cerrar. Cloudflare puede seguir pidiendo verificación.</string>
+    <string name="stripchat_recovery_firefox_notice">WebView aislado: no comparte cookies con Firefox y el contrato actual del AAR no envía cookies ni cabeceras del WebView al motor.</string>
     <string name="stripchat_recovery_send">Enviar al motor</string>
+    <string name="stripchat_recovery_sending">Enviando…</string>
+    <string name="stripchat_recovery_sent">Enviada</string>
+    <string name="stripchat_recovery_rescan">Reinspeccionar</string>
+    <string name="stripchat_recovery_close">Cerrar</string>
+    <string name="stripchat_recovery_state_waiting">Esperando carga de la sala…</string>
+    <string name="stripchat_recovery_state_inspecting">Inspeccionando recursos del reproductor…</string>
+    <string name="stripchat_recovery_state_none">Inspección completada: no se encontró ninguna playlist HLS candidata.</string>
+    <string name="stripchat_recovery_state_ready">Candidata HLS válida detectada y lista para enviar.</string>
+    <string name="stripchat_recovery_state_error">Error al inspeccionar el WebView: %1$s</string>
+    <string name="stripchat_recovery_blob_note">El elemento &lt;video&gt; usa blob:/MSE. Se buscan URLs HTTPS reales en Performance API y tráfico interceptado.</string>
+    <string name="stripchat_recovery_submit_ok">Solicitud aceptada por el bridge. Esto NO confirma aún que el motor Go haya recuperado o empezado a capturar el canal.</string>
+    <string name="stripchat_recovery_submit_err">No se pudo enviar (%1$s). Se conservan los datos detectados para reintentar.</string>
 </resources>

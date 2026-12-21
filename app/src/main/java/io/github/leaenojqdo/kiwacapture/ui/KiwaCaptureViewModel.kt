@@ -190,23 +190,27 @@ class KiwaCaptureViewModel(application: Application) : AndroidViewModel(applicat
         username: String,
         playlistUrl: String,
         resourceUrls: List<String>,
-        pageTitle: String
+        pageTitle: String,
+        onResult: (Result<Unit>) -> Unit = {}
     ) {
         viewModelScope.launch {
-            coordinator.submitStripchatBrowserRecovery(
+            val result = coordinator.submitStripchatBrowserRecovery(
                 channelId = channelId,
                 username = username,
                 playlistUrl = playlistUrl,
                 resourceUrls = resourceUrls,
                 pageTitle = pageTitle
-            ).fold(
+            )
+            result.fold(
                 onSuccess = {
-                    _snackbarMessage.value = "Recuperación Stripchat enviada para $username."
+                    _snackbarMessage.value =
+                        "Solicitud aceptada por el bridge para $username. Falta confirmar que el motor capture el canal."
                 },
                 onFailure = {
                     _snackbarMessage.value = it.message ?: "No se pudo enviar la recuperación."
                 }
             )
+            onResult(result)
         }
     }
 

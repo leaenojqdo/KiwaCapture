@@ -89,13 +89,18 @@ object EngineJsonCodec {
         resourceUrls: List<String>,
         pageTitle: String = ""
     ): String {
+        val cleanResources = resourceUrls
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(StripchatRecoveryAnalyzer.MAX_OBSERVED_URLS)
         return JSONObject().apply {
             put("channel_id", channelId)
             put("site", SupportedSite.STRIPCHAT.wireName)
             put("username", username)
-            put("playlist_url", playlistUrl)
-            put("resource_urls", JSONArray(resourceUrls))
-            if (pageTitle.isNotBlank()) put("page_title", pageTitle)
+            put("playlist_url", playlistUrl.trim())
+            put("resource_urls", JSONArray(cleanResources))
+            if (pageTitle.isNotBlank()) put("page_title", pageTitle.trim())
         }.toString()
     }
 

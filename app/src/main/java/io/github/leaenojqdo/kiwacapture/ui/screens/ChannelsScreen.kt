@@ -75,7 +75,9 @@ fun ChannelsScreen(
     onUpdateChannel: (ChannelConfig, Int, Int, Int, Int, (String?) -> Unit) -> Unit,
     onToggleEnabled: (String, Boolean) -> Unit,
     onRemoveChannel: (String) -> Unit,
-    onRecoverStripchat: (String, String, String, List<String>, String) -> Unit = { _, _, _, _, _ -> },
+    onRecoverStripchat: (String, String, String, List<String>, String, (Result<Unit>) -> Unit) -> Unit = { _, _, _, _, _, cb ->
+        cb(Result.failure(UnsupportedOperationException("Recuperación no configurada.")))
+    },
     modifier: Modifier = Modifier
 ) {
     val palette = LocalAeroPalette.current
@@ -246,9 +248,8 @@ fun ChannelsScreen(
             stripchatDomain = uiState.settings.stripchatDomain,
             stripchatUserAgent = uiState.settings.stripchatUserAgent,
             onDismiss = { recoveringChannel = null },
-            onSubmitRecovery = { playlistUrl, resources, title ->
-                onRecoverStripchat(target.id, target.username, playlistUrl, resources, title)
-                recoveringChannel = null
+            onSubmitRecovery = { playlistUrl, resources, title, onResult ->
+                onRecoverStripchat(target.id, target.username, playlistUrl, resources, title, onResult)
             }
         )
     }
