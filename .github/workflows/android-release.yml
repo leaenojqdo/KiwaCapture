@@ -76,13 +76,40 @@ jobs:
           mkdir -p app/libs
           gomobile bind -v -target=android/arm64 -javapkg=com.kiwacapture.engine -o app/libs/KiwaCaptureEngine.aar ./engine
 
-      - name: Inspect generated AAR Java signatures
+      - name: Verify generated AAR payload and Java bridge contract
         shell: bash
         run: |
+          set -euo pipefail
+          AAR="app/libs/KiwaCaptureEngine.aar"
+          test -s "$AAR"
+          unzip -l "$AAR" | grep -E 'classes\.jar$'
+          unzip -l "$AAR" | grep -E 'jni/arm64-v8a/libgojni\.so$'
+
           mkdir -p "$RUNNER_TEMP/aar_inspect"
-          unzip -o app/libs/KiwaCaptureEngine.aar classes.jar -d "$RUNNER_TEMP/aar_inspect"
-          jar tf "$RUNNER_TEMP/aar_inspect/classes.jar" | grep 'com/kiwacapture/engine'
-          javap -cp "$RUNNER_TEMP/aar_inspect/classes.jar" $(jar tf "$RUNNER_TEMP/aar_inspect/classes.jar" | grep 'com/kiwacapture/engine.*Engine\.class$' | sed 's/\.class$//;s#/#.#g')
+          unzip -o "$AAR" classes.jar -d "$RUNNER_TEMP/aar_inspect" >/dev/null
+          JAR="$RUNNER_TEMP/aar_inspect/classes.jar"
+          mapfile -t ENGINE_CLASSES < <(jar tf "$JAR" | grep -E '^com/kiwacapture/engine/(engine/)?Engine\.class$' || true)
+          if [[ "${#ENGINE_CLASSES[@]}" -eq 0 ]]; then
+            echo "ERROR: gomobile did not generate the expected Engine binding class."
+            jar tf "$JAR" | grep 'com/kiwacapture/engine' || true
+            exit 1
+          fi
+
+          : > "$RUNNER_TEMP/engine-signatures.txt"
+          for CLASS_PATH in "${ENGINE_CLASSES[@]}"; do
+            CLASS_NAME="${CLASS_PATH%.class}"
+            CLASS_NAME="${CLASS_NAME//\//.}"
+            javap -public -cp "$JAR" "$CLASS_NAME" >> "$RUNNER_TEMP/engine-signatures.txt"
+          done
+
+          for METHOD in newEngine start addChannel updateChannel setChannelEnabled startRecording stopRecording removeChannel getSnapshotJSON drainEventsJSON getCompletedFilesJSON deleteCompletedFile getRecoveryFilesJSON deleteRecoveryFile submitBrowserRecoveryJSON close; do
+            if ! grep -Eiq "(^|[[:space:]])${METHOD}\(" "$RUNNER_TEMP/engine-signatures.txt"; then
+              echo "ERROR: generated AAR is missing bridge method: $METHOD"
+              cat "$RUNNER_TEMP/engine-signatures.txt"
+              exit 1
+            fi
+          done
+          echo "AAR native payload and all Kotlin reflection bridge methods verified."
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
