@@ -853,6 +853,13 @@ func (p *Playlist) watchVideoOnlySegments(ctx context.Context, handler WatchHand
 	// this — extractAllTrackBaseTimes returns nil on non-fMP4 (.ts) data.
 	var trackBaseTimes map[uint32]uint64
 	keyCache := make(map[string][]byte)
+	markSegmentProcessed := func(seq int, uri string) {
+		if seq != -1 {
+			lastSeq = seq
+		} else {
+			lastSegURI = uri
+		}
+	}
 
 	for {
 		resp, err := client.Get(ctx, p.PlaylistURL)
@@ -892,6 +899,9 @@ func (p *Playlist) watchVideoOnlySegments(ctx context.Context, handler WatchHand
 			return fmt.Errorf("cast to media playlist")
 		}
 		consecutiveErrors = 0
+		if len(playlist.Segments) == 0 && strings.Contains(decodedBody, "#EXT-X-PART:") {
+			return fmt.Errorf("LL-HLS playlist contains partial segments only; partial-segment capture is not implemented")
+		}
 
 		if p.Debug {
 			var count int
@@ -921,13 +931,11 @@ func (p *Playlist) watchVideoOnlySegments(ctx context.Context, handler WatchHand
 				if seq <= lastSeq {
 					continue
 				}
-				lastSeq = seq
 			} else {
 				if v.URI == lastSegURI {
 					continue
 				}
 			}
-			lastSegURI = v.URI
 			if v.Map != nil && v.Map.URI != lastMapURI {
 				mapURL := resolveHLSURL(p.RootURL, v.Map.URI)
 				initBytes, err := client.GetBytes(ctx, mapURL)
@@ -939,8 +947,6 @@ func (p *Playlist) watchVideoOnlySegments(ctx context.Context, handler WatchHand
 				}
 				lastMapURI = v.Map.URI
 			}
-
-			lastSeq = seq
 
 			pipeline := func() ([]byte, error) {
 				return client.GetBytes(ctx, resolveHLSURL(p.RootURL, v.URI))
@@ -960,6 +966,7 @@ func (p *Playlist) watchVideoOnlySegments(ctx context.Context, handler WatchHand
 					if p.Debug {
 						fmt.Printf("[DEBUG] segment 404 (skipping): seq=%d %s\n", seq, resolveHLSURL(p.RootURL, v.URI))
 					}
+					markSegmentProcessed(seq, v.URI)
 					continue // segment expired on CDN; move on to next
 				}
 				if p.Debug {
@@ -983,6 +990,9 @@ func (p *Playlist) watchVideoOnlySegments(ctx context.Context, handler WatchHand
 			if err := handler(resp, v.Duration); err != nil {
 				return fmt.Errorf("handler: %w", err)
 			}
+			// Advance only after the writer accepted the bytes. Transient
+			// download failures remain eligible on the next playlist poll.
+			markSegmentProcessed(seq, v.URI)
 		}
 
 		<-time.After(1 * time.Second)

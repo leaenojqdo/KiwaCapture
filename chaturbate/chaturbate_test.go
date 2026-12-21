@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/HeapOfChaos/goondvr/entity"
 	"github.com/HeapOfChaos/goondvr/internal"
@@ -139,5 +140,71 @@ func TestMouflonPlaylistWithoutKeyReturnsExplicitError(t *testing.T) {
 	body := "#EXTM3U\n#EXT-X-MOUFLON:URI:https://media-hls.doppiocdn.net/b-hls-01/1_2_abc_3.mp4\nhttps://media-hls.doppiocdn.net/media.mp4\n"
 	if _, err := decodeMouflonScoped("pl:test", body, "", &entity.Config{}); !errors.Is(err, internal.ErrMouflonDecrypt) {
 		t.Fatalf("expected ErrMouflonDecrypt, got %v", err)
+	}
+}
+
+func TestWatchVideoOnlySegmentsRetriesTransientDownloadFailure(t *testing.T) {
+	segmentRequests := 0
+	playlistBody := "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.0,\nsegment-001.ts\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/media.m3u8":
+			_, _ = fmt.Fprint(w, playlistBody)
+		case "/segment-001.ts":
+			segmentRequests++
+			if segmentRequests <= 3 {
+				http.Error(w, "temporary CDN failure", http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte("recovered segment"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	playlist, err := FetchPlaylist(
+		context.Background(), server.URL+"/media.m3u8", 720, 30, "", "", &entity.Config{},
+	)
+	if err != nil {
+		t.Fatalf("FetchPlaylist failed: %v", err)
+	}
+
+	stop := errors.New("stop after recovered segment")
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	err = playlist.WatchSegments(ctx, func(segment []byte, _ float64) error {
+		if string(segment) != "recovered segment" {
+			t.Fatalf("segment = %q, want recovered segment", segment)
+		}
+		return stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatalf("WatchSegments error = %v, want stop after retry", err)
+	}
+	if segmentRequests != 4 {
+		t.Fatalf("segment requests = %d, want 4 (three failed attempts and one later successful poll)", segmentRequests)
+	}
+}
+
+func TestWatchVideoOnlySegmentsReportsPartialOnlyLLHLSPlaylist(t *testing.T) {
+	playlistBody := "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-PART:DURATION=0.5,URI=\"part-001.m4s\"\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, playlistBody)
+	}))
+	defer server.Close()
+
+	playlist, err := FetchPlaylist(
+		context.Background(), server.URL+"/media.m3u8", 540, 30, "", "", &entity.Config{},
+	)
+	if err != nil {
+		t.Fatalf("FetchPlaylist failed: %v", err)
+	}
+	err = playlist.WatchSegments(context.Background(), func([]byte, float64) error {
+		t.Fatal("partial-only playlist must not be silently treated as a captured recording")
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "partial-segment capture is not implemented") {
+		t.Fatalf("WatchSegments error = %v, want explicit LL-HLS partial-only diagnostic", err)
 	}
 }
