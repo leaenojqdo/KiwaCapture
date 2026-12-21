@@ -120,6 +120,14 @@ func TestCDNFailoverAndLastWorkingHostMemory(t *testing.T) {
 	if len(cbCandidates) != 1 || cbCandidates[0] != cbURL {
 		t.Fatalf("Chaturbate URL should not be modified: %v", cbCandidates)
 	}
+
+	// The HAR-observed .media host is valid, but is not a .com/.net mirror
+	// candidate and must be used exactly as observed.
+	mediaURL := "https://media-hls.doppiocdn.media/live/master.m3u8?playlistType=lowLatency"
+	mediaCandidates := CandidateCDNURLs(mediaURL, "sc_media")
+	if len(mediaCandidates) != 1 || mediaCandidates[0] != mediaURL {
+		t.Fatalf("observed .media CDN URL should remain untouched: %v", mediaCandidates)
+	}
 }
 
 func TestBrowserRecoveryValidationAndConsumption(t *testing.T) {
@@ -137,8 +145,14 @@ func TestBrowserRecoveryValidationAndConsumption(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected disallowed host recovery URL to be rejected")
 	}
+	if err := SubmitBrowserRecovery(BrowserRecoveryPayload{
+		Username:    "demo",
+		PlaylistURL: "https://doppiocdn.media.attacker.example/hls/1/master.m3u8?playlistType=lowLatency",
+	}); err == nil {
+		t.Fatal("expected spoofed .media host recovery URL to be rejected")
+	}
 
-	goodPlaylist := "https://media-hls.doppiocdn.net/b-hls-06/123/123.m3u8?playlistType=lowLatency&psch=v2&pkey=abc"
+	goodPlaylist := "https://media-hls.doppiocdn.media/b-hls-06/123/123.m3u8?playlistType=lowLatency&psch=v2&pkey=abc"
 	if err := SubmitBrowserRecovery(BrowserRecoveryPayload{
 		Username:    "DemoUser",
 		PlaylistURL: goodPlaylist,
@@ -161,4 +175,3 @@ func TestBrowserRecoveryValidationAndConsumption(t *testing.T) {
 		t.Fatal("recovery hint should be consumed once")
 	}
 }
-

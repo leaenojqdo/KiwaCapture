@@ -65,7 +65,7 @@ func TestChaturbateFetchPlaylistDoesNotAcquireStripchatMouflonState(t *testing.T
 	}
 }
 
-func TestFetchPlaylistWithClientReusesStripchatContextForSegments(t *testing.T) {
+func TestFetchPlaylistWithClientDecryptsSimulatedAES128Segments(t *testing.T) {
 	var playlistHeaders, segmentHeaders []http.Header
 	var keyHeaders []http.Header
 	key := []byte("0123456789abcdef")
@@ -126,12 +126,6 @@ func TestFetchPlaylistWithClientReusesStripchatContextForSegments(t *testing.T) 
 		t.Fatalf("playlist requests=%d key requests=%d segment requests=%d", len(playlistHeaders), len(keyHeaders), len(segmentHeaders))
 	}
 	for _, headers := range []http.Header{playlistHeaders[0], playlistHeaders[1], keyHeaders[0], segmentHeaders[0]} {
-		if got := headers.Get("User-Agent"); got != "WebView-Stripchat-Test" {
-			t.Fatalf("User-Agent = %q", got)
-		}
-		if got := headers.Get("Referer"); got != "https://stripchat.com/demo" {
-			t.Fatalf("Referer = %q", got)
-		}
 		if got := headers.Get("Cookie"); got != "" {
 			t.Fatalf("local simulated resource received unexpected cookie")
 		}

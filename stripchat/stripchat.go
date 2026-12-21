@@ -103,6 +103,7 @@ var (
 
 // SubmitBrowserRecovery validates and stores a bounded, TTL-expiring recovery
 // hint for a single Stripchat channel. Only HTTPS Stripchat/doppiocdn/strpst
+// ecosystem hosts, including the HAR-observed doppiocdn.media CDN suffix,
 // URLs are accepted.
 func SubmitBrowserRecovery(payload BrowserRecoveryPayload) error {
 	username := strings.ToLower(strings.TrimSpace(payload.Username))
@@ -223,6 +224,7 @@ func IsAllowedRecoveryURL(rawURL string) bool {
 	return isAllowedSuffix(host, "stripchat.com") ||
 		isAllowedSuffix(host, "doppiocdn.com") ||
 		isAllowedSuffix(host, "doppiocdn.net") ||
+		isAllowedSuffix(host, "doppiocdn.media") ||
 		isAllowedSuffix(host, "strpst.com")
 }
 
@@ -232,7 +234,7 @@ func isDoppioCDNHost(rawURL string) bool {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
-	return isAllowedSuffix(host, "doppiocdn.com") || isAllowedSuffix(host, "doppiocdn.net")
+	return isAllowedSuffix(host, "doppiocdn.com") || isAllowedSuffix(host, "doppiocdn.net") || isAllowedSuffix(host, "doppiocdn.media")
 }
 
 func isAllowedSuffix(host, suffix string) bool {

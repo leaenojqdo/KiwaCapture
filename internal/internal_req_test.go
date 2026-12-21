@@ -208,6 +208,48 @@ func TestStripchatMediaCookieScopeAppliesToFutureMatchingPathsOnly(t *testing.T)
 	}
 }
 
+func TestStripchatMediaAllowsHARObservedDoppiocdnMediaHost(t *testing.T) {
+	media := NewStripchatMediaReq(StripchatMediaRequestContext{
+		TopLevelURL:            "https://stripchat.com/demo",
+		Referer:                "https://stripchat.com/demo",
+		Origin:                 "https://stripchat.com",
+		UserAgent:              "Observed-WebView-UA",
+		AllowThirdPartyCookies: true,
+		Cookies: []StripchatMediaCookieSnapshot{{
+			SourceURL:     "https://media-hls.doppiocdn.media/hls/demo/master.m3u8",
+			SetCookieInfo: "media_session=test-value; Domain=.doppiocdn.media; Path=/hls/demo; Secure; SameSite=None",
+		}},
+	})
+	seen := map[string]http.Header{}
+	media.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		seen[r.URL.Host+r.URL.Path] = r.Header.Clone()
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody, Request: r}, nil
+	})
+	for _, target := range []string{
+		"https://media-hls.doppiocdn.media/hls/demo/master.m3u8",
+		"https://media-hls.doppiocdn.media/hls/demo/segment.mp4",
+		"https://doppiocdn.media.attacker.example/hls/demo/segment.mp4",
+	} {
+		if _, err := media.GetBytes(context.Background(), target); err != nil {
+			t.Fatalf("GET %s: %v", target, err)
+		}
+	}
+	for _, key := range []string{
+		"media-hls.doppiocdn.media/hls/demo/master.m3u8",
+		"media-hls.doppiocdn.media/hls/demo/segment.mp4",
+	} {
+		h := seen[key]
+		if h.Get("Origin") != "https://stripchat.com" || h.Get("Referer") != "https://stripchat.com/demo" || h.Get("User-Agent") != "Observed-WebView-UA" || h.Get("Cookie") != "media_session=test-value" {
+			t.Fatalf("observed .media CDN request missing scoped context: origin=%q referer=%q ua=%q cookie=%q", h.Get("Origin"), h.Get("Referer"), h.Get("User-Agent"), h.Get("Cookie"))
+		}
+	}
+	for _, name := range []string{"Origin", "Referer", "User-Agent", "Cookie"} {
+		if got := seen["doppiocdn.media.attacker.example/hls/demo/segment.mp4"].Get(name); got != "" {
+			t.Fatalf("spoofed .media host received %s: %q", name, got)
+		}
+	}
+}
+
 func TestStripchatMediaRedirectDoesNotLeakCookieAcrossDomains(t *testing.T) {
 	requestContext := StripchatMediaRequestContext{
 		TopLevelURL:            "https://stripchat.com/demo",

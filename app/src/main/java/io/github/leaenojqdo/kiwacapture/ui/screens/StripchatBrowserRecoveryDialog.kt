@@ -635,7 +635,7 @@ private fun isDoppioMediaUrl(raw: String): Boolean {
     val uri = Uri.parse(raw)
     val host = uri.host?.lowercase().orEmpty()
     return uri.scheme.equals("https", ignoreCase = true) &&
-        listOf("doppiocdn.com", "doppiocdn.net").any { suffix ->
+        listOf("doppiocdn.com", "doppiocdn.net", "doppiocdn.media").any { suffix ->
             host == suffix || host.endsWith(".$suffix")
         }
 }

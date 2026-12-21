@@ -102,7 +102,7 @@ func sameStripchatSite(a, b string) bool {
 
 func mediaSiteRoot(host string) string {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	for _, root := range []string{"stripchat.com", "doppiocdn.com", "doppiocdn.net", "strpst.com"} {
+	for _, root := range []string{"stripchat.com", "doppiocdn.com", "doppiocdn.net", "doppiocdn.media", "strpst.com"} {
 		if host == root || strings.HasSuffix(host, "."+root) {
 			return root
 		}

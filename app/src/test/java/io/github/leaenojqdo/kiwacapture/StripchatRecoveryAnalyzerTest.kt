@@ -35,10 +35,16 @@ class StripchatRecoveryAnalyzerTest {
         val mediaRoot = StripchatRecoveryAnalyzer.classifyAndScorePlaylist(
             "https://media-hls.doppiocdn.com/b-hls-01/123456/123456.m3u8?playlistType=lowLatency&psch=v2&pkey=superSecretKey"
         )
+        val harObservedDomain = StripchatRecoveryAnalyzer.classifyAndScorePlaylist(
+            "https://media-hls.doppiocdn.media/b-hls-01/123456/123456.m3u8?playlistType=lowLatency"
+        )
         assertTrue(edgeMaster.isCandidate)
         assertTrue(mediaRoot.isCandidate)
+        assertTrue(harObservedDomain.isCandidate)
+        assertTrue(StripchatRecoveryAnalyzer.isAllowedEcosystemUrl("https://media-hls.doppiocdn.media/b-hls-01/123456/segment.mp4"))
         assertTrue(mediaRoot.score > edgeMaster.score)
         assertNull(mediaRoot.rejectionReason)
+        assertNull(harObservedDomain.rejectionReason)
     }
 
     @Test
@@ -51,6 +57,7 @@ class StripchatRecoveryAnalyzerTest {
             "not a url\nwith newline" to RejectionReason.INVALID_URL,
             "https://evil-doppiocdn.com/b-hls-01/1/1.m3u8" to RejectionReason.DISALLOWED_HOST,
             "https://doppiocdn.com.attacker.example/1.m3u8" to RejectionReason.DISALLOWED_HOST,
+            "https://doppiocdn.media.attacker.example/b-hls-01/1/1.m3u8" to RejectionReason.DISALLOWED_HOST,
             "https://edge-hls.live.mmcdn.com/live-hls/amlst:cb/playlist.m3u8" to RejectionReason.DISALLOWED_HOST,
             "https://stripchat.com/api/front/v2/models/username/alice/cam" to RejectionReason.API_OR_PAGE,
             "https://stripchat.com/alice" to RejectionReason.API_OR_PAGE

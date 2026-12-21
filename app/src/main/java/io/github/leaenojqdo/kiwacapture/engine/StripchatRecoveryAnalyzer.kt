@@ -78,7 +78,7 @@ data class RecoveryDiagnostics(
  *
  * Strictly enforces HTTPS and exact/subdomain host allowlists matching the Go
  * `stripchat.SubmitBrowserRecovery` contract (`stripchat.com`, `doppiocdn.com`,
- * `doppiocdn.net`, `strpst.com`; playlist URLs strictly `doppiocdn.com`/`.net`).
+ * `doppiocdn.net`, observed `doppiocdn.media`, and `strpst.com`; playlist URLs are restricted to DoppioCDN suffixes).
  * Never exposes tokens, pkey values, or cookies in display strings.
  */
 object StripchatRecoveryAnalyzer {
@@ -89,12 +89,14 @@ object StripchatRecoveryAnalyzer {
         "stripchat.com",
         "doppiocdn.com",
         "doppiocdn.net",
+        "doppiocdn.media",
         "strpst.com"
     )
 
     private val cdnSuffixes = listOf(
         "doppiocdn.com",
-        "doppiocdn.net"
+        "doppiocdn.net",
+        "doppiocdn.media"
     )
 
     private val segmentExtensions = listOf(
