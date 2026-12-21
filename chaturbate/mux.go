@@ -611,7 +611,9 @@ func BuildSeekIndex(path string) error {
 			if _, err := f.ReadAt(moofData, pos+headerSize); err != nil {
 				return fmt.Errorf("read moof at %d: %w", pos, err)
 			}
-			entries, tfdtPatches := scanMoofForIndex(moofData, pos+headerSize-8, pos)
+			// The scanner receives the absolute start of the moof payload; its nested offsets
+			// are relative to that payload and must not be shifted back by the 8-byte header.
+			entries, tfdtPatches := scanMoofForIndex(moofData, pos+headerSize, pos)
 			for trackID, decodeTime := range entries {
 				trackEntries[trackID] = append(trackEntries[trackID], tfraEntry{
 					time:   decodeTime,
