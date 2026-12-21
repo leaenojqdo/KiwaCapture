@@ -1282,9 +1282,6 @@ func validateFragmentMoof(moofBox []byte) error {
 	return nil
 }
 
-// ValidateFragmentedMP4Recording performs a bounded-memory structural scan of a
-// completed fMP4 recording. It detects truncated top-level boxes and missing
-// init/media boxes, but does not decode compressed audio or video samples.
 // readMP4BoxHeaderAt reads an ISO BMFF box header, including extended-size
 // and size-to-end encodings, without loading the box payload.
 func readMP4BoxHeaderAt(r io.ReaderAt, offset, fileSize int64) (string, int64, int64, error) {
@@ -1308,12 +1305,15 @@ func readMP4BoxHeaderAt(r io.ReaderAt, offset, fileSize int64) (string, int64, i
 	default:
 		size = uint64(size32)
 	}
-	if size < uint64(headerSize) || size > uint64(fileSize-offset) || size > uint64(math.MaxInt64) {
+	if size < uint64(headerSize) || size > uint64(fileSize-offset) || size > uint64(1<<63-1) {
 		return "", 0, 0, fmt.Errorf("invalid or truncated MP4 box %q at offset %d (size=%d)", typ, offset, size)
 	}
 	return typ, int64(size), headerSize, nil
 }
 
+// ValidateFragmentedMP4Recording performs a bounded-memory structural scan of a
+// completed fMP4 recording. It detects malformed top-level boxes and missing
+// init/media boxes, but does not decode compressed audio or video samples.
 func ValidateFragmentedMP4Recording(path string) error {
 	f, err := os.Open(path)
 	if err != nil { return fmt.Errorf("open recording: %w", err) }
