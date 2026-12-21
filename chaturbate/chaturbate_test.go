@@ -296,7 +296,8 @@ func TestBuildSeekIndexNormalizesFragmentDecodeTimes(t *testing.T) {
 	if err := ValidateFragmentedMP4Recording(path); err != nil {
 		t.Fatalf("ValidateFragmentedMP4Recording rejected valid fixture: %v", err)
 	}
-	if err := ValidateFragmentedMP4MediaSegment(makeFragment(1, 1234)); err != nil {
+	validMediaSegment := append(makeFragment(1, 1234), makeMP4Box("mdat", []byte("sample"))...)
+	if err := ValidateFragmentedMP4MediaSegment(validMediaSegment); err != nil {
 		t.Fatalf("ValidateFragmentedMP4MediaSegment rejected valid fragment: %v", err)
 	}
 	if err := ValidateFragmentedMP4MediaSegment([]byte("not an mp4 fragment")); err == nil {
