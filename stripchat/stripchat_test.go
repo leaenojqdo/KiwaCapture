@@ -175,3 +175,27 @@ func TestBrowserRecoveryValidationAndConsumption(t *testing.T) {
 		t.Fatal("recovery hint should be consumed once")
 	}
 }
+
+
+func TestGetBrowserRecoveryCanBeReusedUntilExpiry(t *testing.T) {
+	ResetBrowserRecoveryCache()
+	t.Cleanup(ResetBrowserRecoveryCache)
+
+	const playlist = "https://media-hls.doppiocdn.media/live/master.m3u8?playlistType=lowLatency"
+	if err := SubmitBrowserRecovery(BrowserRecoveryPayload{
+		Username: "resume-demo",
+		PlaylistURL: playlist,
+	}); err != nil {
+		t.Fatalf("SubmitBrowserRecovery: %v", err)
+	}
+
+	for attempt := 0; attempt < 3; attempt++ {
+		hint, ok := GetBrowserRecovery("resume-demo")
+		if !ok {
+			t.Fatalf("recovery hint unavailable on reuse attempt %d", attempt+1)
+		}
+		if hint.PlaylistURL != playlist {
+			t.Fatalf("playlist changed on reuse attempt %d: %q", attempt+1, hint.PlaylistURL)
+		}
+	}
+}
