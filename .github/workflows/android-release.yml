@@ -17,6 +17,7 @@ permissions:
 
 env:
   GOTOOLCHAIN: local
+  KIWA_MOBILE_VERSION: v0.0.0-20261210021432-8278c22f72ca
 
 jobs:
   build-signed-apk:
@@ -52,22 +53,15 @@ jobs:
           go-version: '1.26.0'
           cache: true
 
-      - name: Install pinned gomobile and gobind
+      - name: Run Go unit and race tests with the application dependency graph
         run: |
-          go get -tool golang.org/x/mobile/cmd/gobind@v0.0.0-20261210021432-8278c22f72ca
-          go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261210021432-8278c22f72ca
-          go install golang.org/x/mobile/cmd/gobind@v0.0.0-20261210021432-8278c22f72ca
-          echo "$HOME/go/bin" >> "$GITHUB_PATH"
-
-      - name: Run Go unit and race tests with the release dependency graph
-        run: |
-          go test ./...
-          go test -race ./engine ./channel ./chaturbate ./stripchat ./internal
+          go test -mod=readonly ./...
+          go test -mod=readonly -race ./engine ./channel ./chaturbate ./stripchat ./internal
 
       - name: Verify Android Go dependency isolation
         shell: bash
         run: |
-          deps="$(GOOS=android GOARCH=arm64 CGO_ENABLED=0 go list -deps ./engine)"
+          deps="$(GOOS=android GOARCH=arm64 CGO_ENABLED=0 go list -mod=readonly -deps ./engine)"
           if printf '%s\n' "$deps" | grep -E 'github.com/HeapOfChaos/goondvr/(server|manager|router|notifier|config)$|github.com/gin-gonic/gin|github.com/urfave/cli'; then
             echo "Desktop-only dependency found in Android engine graph"
             exit 1
@@ -84,16 +78,21 @@ jobs:
         with:
           packages: 'platform-tools;platforms;android-36;build-tools;36.0.0;ndk;27.2.12479018'
 
+      - name: Install pinned gomobile and gobind without changing application dependencies
+        run: |
+          go install "golang.org/x/mobile/cmd/gomobile@${KIWA_MOBILE_VERSION}"
+          go install "golang.org/x/mobile/cmd/gobind@${KIWA_MOBILE_VERSION}"
+          echo "$HOME/go/bin" >> "$GITHUB_PATH"
+
       - name: Build KiwaCaptureEngine.aar (ARM64)
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
         run: |
-          # gomobile bind checks for the directory created by "gomobile init".
-          # The AAR target does not use OpenAL, so create the empty toolchain
-          # marker and use the explicitly pinned gobind installed above.
-          mkdir -p "$(go env GOPATH)/pkg/gomobile"
           mkdir -p app/libs
-          gomobile bind -v -target=android/arm64 -javapkg=com.kiwacapture.engine -o app/libs/KiwaCaptureEngine.aar ./engine
+          ./scripts/build-android-aar.sh "$GITHUB_WORKSPACE/app/libs/KiwaCaptureEngine.aar"
+
+      - name: Verify application Go dependency manifests remain unchanged
+        run: git diff --exit-code -- go.mod go.sum
 
       - name: Verify generated AAR payload and Java bridge contract
         shell: bash
