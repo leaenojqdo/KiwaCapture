@@ -13,37 +13,38 @@ import (
 
 	"github.com/HeapOfChaos/goondvr/channel"
 	"github.com/HeapOfChaos/goondvr/entity"
+	"github.com/HeapOfChaos/goondvr/internal"
 	"github.com/HeapOfChaos/goondvr/stripchat"
 )
 
 const (
-	apiVersion = 1
-	maxQueuedEvents = 128
+	apiVersion       = 1
+	maxQueuedEvents  = 128
 	maxDrainedEvents = 64
 )
 
 var (
-	engineInstanceMu sync.Mutex
-	engineInstanceActive bool
+	engineInstanceMu       sync.Mutex
+	engineInstanceActive   bool
 	errEngineAlreadyExists = errors.New("only one engine instance is allowed per process")
-	errClosed = errors.New("engine is closed")
-	errNotStarted = errors.New("engine has not been started")
+	errClosed              = errors.New("engine is closed")
+	errNotStarted          = errors.New("engine has not been started")
 )
 
 type snapshotEnvelope struct {
-	Version int `json:"version"`
+	Version  int               `json:"version"`
 	Channels []channelSnapshot `json:"channels"`
 }
 
 type completedFileEnvelope struct {
-	Version int `json:"version"`
-	Files []completedFile `json:"files"`
+	Version int             `json:"version"`
+	Files   []completedFile `json:"files"`
 }
 
 type completedFile struct {
-	Name string `json:"name"`
-	Size int64 `json:"size"`
-	ModifiedAt int64 `json:"modified_at"`
+	Name       string `json:"name"`
+	Size       int64  `json:"size"`
+	ModifiedAt int64  `json:"modified_at"`
 }
 
 type engineEvent struct {
@@ -55,26 +56,26 @@ type engineEvent struct {
 }
 
 type channelSnapshot struct {
-	ID                 string   `json:"id"`
-	Site               string   `json:"site"`
-	Username           string   `json:"username"`
-	Status             string   `json:"status"`
-	Online             bool     `json:"online"`
-	Paused             bool     `json:"paused"`
-	Finalizing         bool     `json:"finalizing"`
-	MaxDuration        string   `json:"max_duration,omitempty"`
-	MaxFilesize        string   `json:"max_filesize,omitempty"`
-	RoomTitle          string   `json:"room_title,omitempty"`
-	Gender             string   `json:"gender,omitempty"`
-	Viewers            int      `json:"viewers"`
-	StreamedAt         string   `json:"streamed_at,omitempty"`
-	Duration           string   `json:"duration,omitempty"`
-	FileSize           string   `json:"file_size,omitempty"`
-	TotalDiskUsage     string   `json:"total_disk_usage,omitempty"`
-	CurrentFile        string   `json:"current_file,omitempty"`
-	SummaryCardImage   string   `json:"summary_card_image,omitempty"`
-	LiveThumbnailURL   string   `json:"live_thumbnail_url,omitempty"`
-	Logs               []string `json:"logs,omitempty"`
+	ID               string   `json:"id"`
+	Site             string   `json:"site"`
+	Username         string   `json:"username"`
+	Status           string   `json:"status"`
+	Online           bool     `json:"online"`
+	Paused           bool     `json:"paused"`
+	Finalizing       bool     `json:"finalizing"`
+	MaxDuration      string   `json:"max_duration,omitempty"`
+	MaxFilesize      string   `json:"max_filesize,omitempty"`
+	RoomTitle        string   `json:"room_title,omitempty"`
+	Gender           string   `json:"gender,omitempty"`
+	Viewers          int      `json:"viewers"`
+	StreamedAt       string   `json:"streamed_at,omitempty"`
+	Duration         string   `json:"duration,omitempty"`
+	FileSize         string   `json:"file_size,omitempty"`
+	TotalDiskUsage   string   `json:"total_disk_usage,omitempty"`
+	CurrentFile      string   `json:"current_file,omitempty"`
+	SummaryCardImage string   `json:"summary_card_image,omitempty"`
+	LiveThumbnailURL string   `json:"live_thumbnail_url,omitempty"`
+	Logs             []string `json:"logs,omitempty"`
 }
 
 // Engine owns one isolated recording runtime. Android should create one instance
@@ -98,15 +99,15 @@ type engineConfig struct {
 }
 
 type Engine struct {
-	opMu    sync.Mutex
-	mu      sync.RWMutex
-	config  *entity.Config
-	ctx     context.Context
-	cancel  context.CancelFunc
+	opMu     sync.Mutex
+	mu       sync.RWMutex
+	config   *entity.Config
+	ctx      context.Context
+	cancel   context.CancelFunc
 	channels map[string]*channel.Channel
-	events  chan engineEvent
-	started bool
-	closed  bool
+	events   chan engineEvent
+	started  bool
+	closed   bool
 }
 
 func NewEngine(configJSON string) (*Engine, error) {
@@ -202,11 +203,11 @@ func NewEngine(configJSON string) (*Engine, error) {
 	stripchat.ResetPDKeyCache()
 	stripchat.ResetBrowserRecoveryCache()
 	e := &Engine{
-		config: &cfg,
-		ctx: ctx,
-		cancel: cancel,
+		config:   &cfg,
+		ctx:      ctx,
+		cancel:   cancel,
 		channels: make(map[string]*channel.Channel),
-		events: make(chan engineEvent, maxQueuedEvents),
+		events:   make(chan engineEvent, maxQueuedEvents),
 	}
 	initialized = true
 	return e, nil
@@ -260,7 +261,9 @@ func (e *Engine) AddChannel(channelJSON string) error {
 	e.opMu.Lock()
 	defer e.opMu.Unlock()
 	confPtr, err := decodeChannelConfig(channelJSON, 20)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	conf := *confPtr
 	if conf.Site == "" {
 		conf.Site = "chaturbate"
@@ -296,7 +299,9 @@ func (e *Engine) UpdateChannel(channelJSON string) error {
 	e.opMu.Lock()
 	defer e.opMu.Unlock()
 	confPtr, err := decodeChannelConfig(channelJSON, 20)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	conf := *confPtr
 	conf.Pattern = e.config.Pattern
 	id := entity.ChannelID(conf.Site, conf.Username)
@@ -315,8 +320,12 @@ func (e *Engine) UpdateChannel(channelJSON string) error {
 	e.mu.Unlock()
 
 	old.Stop()
-	if conf.Framerate <= 0 { conf.Framerate = e.config.Framerate }
-	if conf.Resolution <= 0 { conf.Resolution = e.config.Resolution }
+	if conf.Framerate <= 0 {
+		conf.Framerate = e.config.Framerate
+	}
+	if conf.Resolution <= 0 {
+		conf.Resolution = e.config.Resolution
+	}
 
 	ch := channel.New(&conf, e.config, &engineHost{engine: e}, e.ctx)
 
@@ -398,12 +407,13 @@ func (e *Engine) SubmitBrowserRecoveryJSON(recoveryJSON string) error {
 	}
 
 	var payload struct {
-		ChannelID    string   `json:"channel_id"`
-		Site         string   `json:"site"`
-		Username     string   `json:"username"`
-		PlaylistURL  string   `json:"playlist_url"`
-		ResourceURLs []string `json:"resource_urls"`
-		PageTitle    string   `json:"page_title"`
+		ChannelID      string                                `json:"channel_id"`
+		Site           string                                `json:"site"`
+		Username       string                                `json:"username"`
+		PlaylistURL    string                                `json:"playlist_url"`
+		ResourceURLs   []string                              `json:"resource_urls"`
+		PageTitle      string                                `json:"page_title"`
+		RequestContext internal.StripchatMediaRequestContext `json:"request_context"`
 	}
 	if err := json.Unmarshal([]byte(recoveryJSON), &payload); err != nil {
 		return fmt.Errorf("decode browser recovery payload: %w", err)
@@ -417,10 +427,11 @@ func (e *Engine) SubmitBrowserRecoveryJSON(recoveryJSON string) error {
 		username = strings.TrimPrefix(payload.ChannelID, "stripchat__")
 	}
 	if err := stripchat.SubmitBrowserRecovery(stripchat.BrowserRecoveryPayload{
-		Username:     username,
-		PlaylistURL:  payload.PlaylistURL,
-		ResourceURLs: payload.ResourceURLs,
-		PageTitle:    payload.PageTitle,
+		Username:       username,
+		PlaylistURL:    payload.PlaylistURL,
+		ResourceURLs:   payload.ResourceURLs,
+		PageTitle:      payload.PageTitle,
+		RequestContext: payload.RequestContext,
 	}); err != nil {
 		return err
 	}
@@ -440,20 +451,28 @@ func (e *Engine) GetSnapshotJSON() string {
 		return `{"version":1,"channels":[]}`
 	}
 	channels := make([]*channel.Channel, 0, len(e.channels))
-	for _, ch := range e.channels { channels = append(channels, ch) }
+	for _, ch := range e.channels {
+		channels = append(channels, ch)
+	}
 	e.mu.RUnlock()
 
 	snapshots := make([]channelSnapshot, 0, len(channels))
-	for _, ch := range channels { snapshots = append(snapshots, snapshotFromInfo(ch.ExportInfo())) }
+	for _, ch := range channels {
+		snapshots = append(snapshots, snapshotFromInfo(ch.ExportInfo()))
+	}
 	sort.Slice(snapshots, func(i, j int) bool {
-		if snapshots[i].Online != snapshots[j].Online { return snapshots[i].Online }
+		if snapshots[i].Online != snapshots[j].Online {
+			return snapshots[i].Online
+		}
 		if strings.ToLower(snapshots[i].Username) != strings.ToLower(snapshots[j].Username) {
 			return strings.ToLower(snapshots[i].Username) < strings.ToLower(snapshots[j].Username)
 		}
 		return snapshots[i].Site < snapshots[j].Site
 	})
 	b, err := json.Marshal(snapshotEnvelope{Version: apiVersion, Channels: snapshots})
-	if err != nil { return `{"version":1,"channels":[]}` }
+	if err != nil {
+		return `{"version":1,"channels":[]}`
+	}
 	return string(b)
 }
 
@@ -465,15 +484,18 @@ func (e *Engine) DrainEventsJSON() string {
 			items = append(items, event)
 		default:
 			b, err := json.Marshal(items)
-			if err != nil { return "[]" }
+			if err != nil {
+				return "[]"
+			}
 			return string(b)
 		}
 	}
 	b, err := json.Marshal(items)
-	if err != nil { return "[]" }
+	if err != nil {
+		return "[]"
+	}
 	return string(b)
 }
-
 
 // GetCompletedFilesJSON lists only closed recordings that have been moved into
 // the engine's completed staging directory. Android should copy and verify each
@@ -485,17 +507,25 @@ func listStagedFilesJSON(dir string) string {
 	}
 	files := make([]completedFile, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() { continue }
+		if entry.IsDir() {
+			continue
+		}
 		info, err := entry.Info()
-		if err != nil || !info.Mode().IsRegular() { continue }
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
 		files = append(files, completedFile{Name: entry.Name(), Size: info.Size(), ModifiedAt: info.ModTime().UnixNano()})
 	}
 	sort.Slice(files, func(i, j int) bool {
-		if files[i].ModifiedAt != files[j].ModifiedAt { return files[i].ModifiedAt < files[j].ModifiedAt }
+		if files[i].ModifiedAt != files[j].ModifiedAt {
+			return files[i].ModifiedAt < files[j].ModifiedAt
+		}
 		return files[i].Name < files[j].Name
 	})
 	b, err := json.Marshal(completedFileEnvelope{Version: apiVersion, Files: files})
-	if err != nil { return `{"version":1,"files":[]}` }
+	if err != nil {
+		return `{"version":1,"files":[]}`
+	}
 	return string(b)
 }
 
@@ -509,14 +539,18 @@ func deleteStagedFile(dir, name string, expectedSize, expectedModifiedAt int64, 
 	}
 	path := filepath.Join(dir, name)
 	info, err := os.Lstat(path)
-	if err != nil { return fmt.Errorf("inspect %s file: %w", label, err) }
+	if err != nil {
+		return fmt.Errorf("inspect %s file: %w", label, err)
+	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%s item is not a regular file", label)
 	}
 	if info.Size() != expectedSize || info.ModTime().UnixNano() != expectedModifiedAt {
 		return fmt.Errorf("%s file changed after it was listed; refusing to delete", label)
 	}
-	if err := os.Remove(path); err != nil { return fmt.Errorf("delete %s file: %w", label, err) }
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("delete %s file: %w", label, err)
+	}
 	return nil
 }
 
@@ -554,15 +588,25 @@ func (e *Engine) DeleteRecoveryFile(name string, expectedSize, expectedModifiedA
 
 func recoverStaleFiles(root, recoveryDir string) error {
 	entries, err := os.ReadDir(root)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	for _, entry := range entries {
-		if entry.IsDir() { continue }
+		if entry.IsDir() {
+			continue
+		}
 		info, err := entry.Info()
-		if err != nil { return fmt.Errorf("inspect %s: %w", entry.Name(), err) }
-		if !info.Mode().IsRegular() { continue }
+		if err != nil {
+			return fmt.Errorf("inspect %s: %w", entry.Name(), err)
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
 		source := filepath.Join(root, entry.Name())
 		target, err := uniqueRecoveryPath(recoveryDir, entry.Name())
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		if err := os.Rename(source, target); err != nil {
 			return fmt.Errorf("move interrupted recording %s to recovery: %w", entry.Name(), err)
 		}
@@ -572,12 +616,20 @@ func recoverStaleFiles(root, recoveryDir string) error {
 
 func uniqueRecoveryPath(dir, name string) (string, error) {
 	candidate := filepath.Join(dir, name)
-	if _, err := os.Lstat(candidate); errors.Is(err, os.ErrNotExist) { return candidate, nil } else if err != nil { return "", err }
+	if _, err := os.Lstat(candidate); errors.Is(err, os.ErrNotExist) {
+		return candidate, nil
+	} else if err != nil {
+		return "", err
+	}
 	ext := filepath.Ext(name)
 	base := strings.TrimSuffix(name, ext)
 	for i := 1; i < 10000; i++ {
 		candidate = filepath.Join(dir, fmt.Sprintf("%s.recovered-%d%s", base, i, ext))
-		if _, err := os.Lstat(candidate); errors.Is(err, os.ErrNotExist) { return candidate, nil } else if err != nil { return "", err }
+		if _, err := os.Lstat(candidate); errors.Is(err, os.ErrNotExist) {
+			return candidate, nil
+		} else if err != nil {
+			return "", err
+		}
 	}
 	return "", fmt.Errorf("cannot choose a unique recovery filename for %s", name)
 }
@@ -593,10 +645,14 @@ func (e *Engine) Close() error {
 	e.closed = true
 	e.cancel()
 	channels := make([]*channel.Channel, 0, len(e.channels))
-	for _, ch := range e.channels { channels = append(channels, ch) }
+	for _, ch := range e.channels {
+		channels = append(channels, ch)
+	}
 	e.channels = make(map[string]*channel.Channel)
 	e.mu.Unlock()
-	for _, ch := range channels { ch.Stop() }
+	for _, ch := range channels {
+		ch.Stop()
+	}
 	stripchat.ResetPDKeyCache()
 	stripchat.ResetBrowserRecoveryCache()
 	engineInstanceMu.Lock()
@@ -605,15 +661,17 @@ func (e *Engine) Close() error {
 	return nil
 }
 
-type engineHost struct { engine *Engine }
+type engineHost struct{ engine *Engine }
 
 func (h *engineHost) Publish(event entity.Event, info *entity.ChannelInfo) {
-	if info == nil { return }
+	if info == nil {
+		return
+	}
 	h.engine.publish(engineEvent{Version: apiVersion, Type: string(event), Channel: ptrSnapshot(snapshotFromInfo(info))})
 }
-func (h *engineHost) SaveConfig() error { return nil }
-func (h *engineHost) ReportCFBlock(string) {}
-func (h *engineHost) ResetCFBlock(string) {}
+func (h *engineHost) SaveConfig() error                { return nil }
+func (h *engineHost) ReportCFBlock(string)             {}
+func (h *engineHost) ResetCFBlock(string)              {}
 func (h *engineHost) ResetNotificationCooldown(string) {}
 func (h *engineHost) Notify(_ string, title, message string) {
 	h.engine.notify(title, message)
@@ -641,11 +699,15 @@ func (e *Engine) publishSnapshot(channelType string, ch *channel.Channel) {
 	e.mu.RLock()
 	closed := e.closed
 	e.mu.RUnlock()
-	if !closed { e.emit(engineEvent{Version: apiVersion, Type: channelType, Channel: ptrSnapshot(snapshotFromInfo(ch.ExportInfo()))}) }
+	if !closed {
+		e.emit(engineEvent{Version: apiVersion, Type: channelType, Channel: ptrSnapshot(snapshotFromInfo(ch.ExportInfo()))})
+	}
 }
 
 func (e *Engine) publishSnapshotLocked(channelType string, ch *channel.Channel) {
-	if !e.closed { e.emit(engineEvent{Version: apiVersion, Type: channelType, Channel: ptrSnapshot(snapshotFromInfo(ch.ExportInfo()))}) }
+	if !e.closed {
+		e.emit(engineEvent{Version: apiVersion, Type: channelType, Channel: ptrSnapshot(snapshotFromInfo(ch.ExportInfo()))})
+	}
 }
 
 func (e *Engine) emit(event engineEvent) {
@@ -659,11 +721,21 @@ func (e *Engine) emit(event engineEvent) {
 }
 
 func snapshotFromInfo(info *entity.ChannelInfo) channelSnapshot {
-	if info == nil { return channelSnapshot{} }
+	if info == nil {
+		return channelSnapshot{}
+	}
 	siteName := info.Site
-	if siteName == "" { siteName = "chaturbate" }
+	if siteName == "" {
+		siteName = "chaturbate"
+	}
 	status := "offline"
-	if info.IsPaused { status = "paused" } else if info.Finalizing { status = "finalizing" } else if info.IsOnline { status = "recording" }
+	if info.IsPaused {
+		status = "paused"
+	} else if info.Finalizing {
+		status = "finalizing"
+	} else if info.IsOnline {
+		status = "recording"
+	}
 	logs := append([]string(nil), info.Logs...)
 	return channelSnapshot{
 		ID: info.ChannelID, Site: siteName, Username: info.Username,

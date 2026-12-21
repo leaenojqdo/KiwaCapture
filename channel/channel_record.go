@@ -233,11 +233,19 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 	}
 
 	if err != nil {
+		if ch.Config.Site == "stripchat" {
+			return fmt.Errorf("Stripchat stage channel-info: %w", err)
+		}
 		return fmt.Errorf("get stream: %w", err)
 	}
 	if streamInfo == nil {
 		// Site returned nil, nil — channel is offline.
 		return fmt.Errorf("get stream: %w", internal.ErrChannelOffline)
+	}
+	if ch.Config.Site == "stripchat" {
+		for _, warning := range streamInfo.RecoveryWarnings {
+			ch.Info("Stripchat recovery stage: %s", warning)
+		}
 	}
 
 	ch.stateMu.Lock()
@@ -253,8 +261,32 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 		ch.UpdateThumb()
 	}
 
-	playlist, err := chaturbate.FetchPlaylist(ctx, streamInfo.HLSURL, ch.Config.Resolution, ch.Config.Framerate, streamInfo.CDNReferer, streamInfo.MouflonPDKey, ch.GlobalConfig)
+	var playlist *chaturbate.Playlist
+	if streamInfo.MediaClient != nil {
+		playlist, err = chaturbate.FetchPlaylistWithClient(
+			ctx,
+			streamInfo.HLSURL,
+			ch.Config.Resolution,
+			ch.Config.Framerate,
+			streamInfo.MouflonPDKey,
+			streamInfo.MediaClient,
+			ch.GlobalConfig,
+		)
+	} else {
+		playlist, err = chaturbate.FetchPlaylist(
+			ctx,
+			streamInfo.HLSURL,
+			ch.Config.Resolution,
+			ch.Config.Framerate,
+			streamInfo.CDNReferer,
+			streamInfo.MouflonPDKey,
+			ch.GlobalConfig,
+		)
+	}
 	if err != nil {
+		if ch.Config.Site == "stripchat" {
+			return fmt.Errorf("Stripchat stage main-playlist-fetch-or-parse: %w", err)
+		}
 		return fmt.Errorf("get playlist: %w", err)
 	}
 
@@ -299,9 +331,16 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 	}
 	ch.Info("stream type: %s, resolution %dp (target: %dp), framerate %dfps (target: %dfps)", streamType, playlist.Resolution, ch.Config.Resolution, playlist.Framerate, ch.Config.Framerate)
 
-	return playlist.WatchSegments(ctx, func(b []byte, duration float64) error {
+	if ch.Config.Site == "stripchat" {
+		ch.Info("Stripchat stage main-playlist-parsed; segment capture started")
+	}
+	watchErr := playlist.WatchSegments(ctx, func(b []byte, duration float64) error {
 		return ch.handleSegmentForMonitor(runID, b, duration)
 	})
+	if watchErr != nil && ch.Config.Site == "stripchat" {
+		return fmt.Errorf("Stripchat stage secondary-playlist-key-or-segment: %w", watchErr)
+	}
+	return watchErr
 }
 
 // handleSegmentForMonitor processes and writes segment data for a specific
@@ -342,6 +381,7 @@ func (ch *Channel) handleSegmentForMonitor(runID uint64, b []byte, duration floa
 		ch.Filesize += n
 	}
 
+	firstStripchatMediaWrite := ch.Config.Site == "stripchat" && ch.Duration == 0 && duration > 0 && len(b) > 0
 	n, err := ch.File.Write(b)
 	if err != nil {
 		ch.fileMu.Unlock()
@@ -373,6 +413,9 @@ func (ch *Channel) handleSegmentForMonitor(runID uint64, b []byte, duration floa
 		newFilename = ch.File.Name()
 	}
 	ch.fileMu.Unlock()
+	if firstStripchatMediaWrite && n > 0 {
+		ch.Info("Stripchat stage first-segment-written; recording has non-empty media data")
+	}
 
 	ch.Verbose("duration: %s, filesize: %s", formattedDuration, formattedFilesize)
 

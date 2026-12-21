@@ -26,6 +26,21 @@ data class EngineInitConfig(
     val notifyStreamOnline: Boolean = false
 )
 
+data class StripchatBrowserCookieSnapshot(
+    val sourceUrl: String,
+    val setCookieInfo: String
+)
+
+data class StripchatBrowserRequestContext(
+    val topLevelUrl: String,
+    val referer: String,
+    val origin: String,
+    val userAgent: String,
+    val allowThirdPartyCookies: Boolean,
+    val cookieInfoSupported: Boolean,
+    val cookies: List<StripchatBrowserCookieSnapshot>
+)
+
 data class SnapshotEnvelopeDto(
     val version: Int,
     val channels: List<ChannelRuntimeState>
@@ -87,7 +102,8 @@ object EngineJsonCodec {
         username: String,
         playlistUrl: String,
         resourceUrls: List<String>,
-        pageTitle: String = ""
+        pageTitle: String = "",
+        requestContext: StripchatBrowserRequestContext? = null
     ): String {
         val cleanResources = resourceUrls
             .map { it.trim() }
@@ -101,6 +117,24 @@ object EngineJsonCodec {
             put("playlist_url", playlistUrl.trim())
             put("resource_urls", JSONArray(cleanResources))
             if (pageTitle.isNotBlank()) put("page_title", pageTitle.trim())
+            requestContext?.let { context ->
+                put("request_context", JSONObject().apply {
+                    put("top_level_url", context.topLevelUrl)
+                    put("referer", context.referer)
+                    put("origin", context.origin)
+                    put("user_agent", context.userAgent)
+                    put("allow_third_party_cookies", context.allowThirdPartyCookies)
+                    put("cookie_info_supported", context.cookieInfoSupported)
+                    put("cookies", JSONArray().apply {
+                        context.cookies.take(128).forEach { cookie ->
+                            put(JSONObject().apply {
+                                put("source_url", cookie.sourceUrl)
+                                put("set_cookie_info", cookie.setCookieInfo)
+                            })
+                        }
+                    })
+                })
+            }
         }.toString()
     }
 

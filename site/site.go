@@ -13,9 +13,11 @@ type StreamInfo struct {
 	Gender           string
 	NumViewers       int
 	SummaryCardImage string
-	LiveThumbURL     string // live-updating thumbnail URL; empty = use platform default (e.g. mmcdn)
-	CDNReferer       string // Referer/Origin to use for CDN media requests; empty defaults to Chaturbate
-	MouflonPDKey     string // Stripchat MOUFLON v2 decryption key; empty if not applicable
+	LiveThumbURL     string        // live-updating thumbnail URL; empty = use platform default (e.g. mmcdn)
+	CDNReferer       string        // Referer/Origin to use for CDN media requests; empty defaults to Chaturbate
+	MouflonPDKey     string        // Stripchat MOUFLON v2 decryption key; empty if not applicable
+	MediaClient      *internal.Req // optional per-stream media client; used only when explicitly set
+	RecoveryWarnings []string      // stage-level recovery diagnostics without request secrets
 }
 
 // Site defines the interface a streaming platform must implement.

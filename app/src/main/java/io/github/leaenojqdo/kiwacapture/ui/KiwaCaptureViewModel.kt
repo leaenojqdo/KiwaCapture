@@ -11,6 +11,7 @@ import io.github.leaenojqdo.kiwacapture.domain.model.ChannelConfig
 import io.github.leaenojqdo.kiwacapture.domain.model.ChannelIdentity
 import io.github.leaenojqdo.kiwacapture.domain.model.StagedFileEntry
 import io.github.leaenojqdo.kiwacapture.domain.model.SupportedSite
+import io.github.leaenojqdo.kiwacapture.engine.StripchatBrowserRequestContext
 import io.github.leaenojqdo.kiwacapture.security.EngineSecrets
 import io.github.leaenojqdo.kiwacapture.service.BatteryOptimizationHelper
 import io.github.leaenojqdo.kiwacapture.service.EngineCoordinatorSnapshot
@@ -191,6 +192,7 @@ class KiwaCaptureViewModel(application: Application) : AndroidViewModel(applicat
         playlistUrl: String,
         resourceUrls: List<String>,
         pageTitle: String,
+        requestContext: StripchatBrowserRequestContext?,
         onResult: (Result<Unit>) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -199,7 +201,8 @@ class KiwaCaptureViewModel(application: Application) : AndroidViewModel(applicat
                 username = username,
                 playlistUrl = playlistUrl,
                 resourceUrls = resourceUrls,
-                pageTitle = pageTitle
+                pageTitle = pageTitle,
+                requestContext = requestContext
             )
             result.fold(
                 onSuccess = {

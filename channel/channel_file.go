@@ -87,6 +87,9 @@ func (ch *Channel) cleanupLocked() error {
 		return fmt.Errorf("stat file delete zero file: %w", err)
 	}
 	if fileInfo != nil && fileInfo.Size() == 0 {
+		if ch.Config.Site == "stripchat" {
+			ch.Info("Stripchat stage capture-ended-without-media-segment; empty output removed")
+		}
 		if err := os.Remove(filename); err != nil {
 			return fmt.Errorf("remove zero file: %w", err)
 		}
@@ -309,6 +312,13 @@ func (ch *Channel) finalizeRecording(filename string) {
 			ch.Info("completed recording moved to `%s`", dst)
 		}
 	}
+	if ch.Config.Site == "stripchat" {
+		if err := validateFinalizedOutput(finalPath); err != nil {
+			ch.Error("Stripchat stage output-file-invalid: %s", err.Error())
+		} else {
+			ch.Info("Stripchat stage output-file-nonempty; playback validity was not checked")
+		}
+	}
 
 	go ch.ScanTotalDiskUsage()
 }
@@ -460,4 +470,3 @@ func replaceFilePreservingOriginalWithRename(tempOutput, finalPath string, renam
 	_ = os.Remove(backupPath)
 	return nil
 }
-

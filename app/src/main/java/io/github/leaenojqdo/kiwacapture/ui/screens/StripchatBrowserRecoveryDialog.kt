@@ -2,6 +2,7 @@ package io.github.leaenojqdo.kiwacapture.ui.screens
 
 import android.annotation.SuppressLint
 import android.net.Uri
+import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -34,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,14 +47,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.webkit.CookieManagerCompat
+import androidx.webkit.WebViewFeature
 import io.github.leaenojqdo.kiwacapture.R
 import io.github.leaenojqdo.kiwacapture.domain.model.ChannelConfig
 import io.github.leaenojqdo.kiwacapture.engine.RecoveryDiagnostics
 import io.github.leaenojqdo.kiwacapture.engine.RecoveryResourceSource
+import io.github.leaenojqdo.kiwacapture.engine.StripchatBrowserCookieSnapshot
+import io.github.leaenojqdo.kiwacapture.engine.StripchatBrowserRequestContext
 import io.github.leaenojqdo.kiwacapture.engine.StripchatRecoveryAnalyzer
 import io.github.leaenojqdo.kiwacapture.engine.StripchatRecoveryCollector
 import io.github.leaenojqdo.kiwacapture.ui.theme.LocalAeroPalette
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 enum class RecoveryInspectionPhase {
@@ -109,10 +118,12 @@ fun StripchatBrowserRecoveryDialog(
         playlistUrl: String,
         resourceUrls: List<String>,
         pageTitle: String,
+        requestContext: StripchatBrowserRequestContext,
         onResult: (Result<Unit>) -> Unit
     ) -> Unit
 ) {
     val context = LocalContext.current
+    val submitScope = rememberCoroutineScope()
     val collector = remember(channel.id) { StripchatRecoveryCollector() }
     val isDisposed = remember(channel.id) { AtomicBoolean(false) }
     val isInspectionInFlight = remember(channel.id) { AtomicBoolean(false) }
@@ -122,6 +133,10 @@ fun StripchatBrowserRecoveryDialog(
     var inspectionError by remember(channel.id) { mutableStateOf<String?>(null) }
     var submitState by remember(channel.id) { mutableStateOf<RecoverySubmitState>(RecoverySubmitState.Idle) }
     var pageLoaded by remember(channel.id) { mutableStateOf(false) }
+    var requestContextStatus by remember(channel.id) { mutableStateOf<String?>(null) }
+    var observedMediaReferer by remember(channel.id) { mutableStateOf<String?>(null) }
+    var observedMediaOrigin by remember(channel.id) { mutableStateOf<String?>(null) }
+    var observedMediaUserAgent by remember(channel.id) { mutableStateOf<String?>(null) }
 
     val baseDomain = remember(stripchatDomain) {
         val raw = stripchatDomain.trim().ifBlank { "https://stripchat.com/" }
@@ -195,6 +210,22 @@ fun StripchatBrowserRecoveryDialog(
                 ): WebResourceResponse? {
                     val uri = request?.url ?: return null
                     val raw = uri.toString()
+                    if (isDoppioMediaUrl(raw)) {
+                        val headers = request.requestHeaders
+                        val referer = headerValue(headers, "Referer")?.takeIf(::isAllowedStripchatPageUrl)
+                        val origin = headerValue(headers, "Origin")?.takeIf(::isAllowedStripchatOrigin)
+                        val requestUserAgent = headerValue(headers, "User-Agent")
+                            ?.takeIf { it.length <= 512 && !it.contains('\r') && !it.contains('\n') }
+                        if (referer != null || origin != null || requestUserAgent != null) {
+                            view?.post {
+                                if (!isDisposed.get()) {
+                                    if (referer != null) observedMediaReferer = referer
+                                    if (origin != null) observedMediaOrigin = origin
+                                    if (requestUserAgent != null) observedMediaUserAgent = requestUserAgent
+                                }
+                            }
+                        }
+                    }
                     if (StripchatRecoveryAnalyzer.isAllowedEcosystemUrl(raw)) {
                         view?.post {
                             if (isDisposed.get()) return@post
@@ -251,6 +282,7 @@ fun StripchatBrowserRecoveryDialog(
         inspectionPhase = inspectionPhase,
         inspectionError = inspectionError,
         submitState = submitState,
+        requestContextStatus = requestContextStatus,
         onDismiss = onDismiss,
         onRescan = {
             if (submitState is RecoverySubmitState.AcceptedByBridge) {
@@ -274,14 +306,58 @@ fun StripchatBrowserRecoveryDialog(
             val payloadResources = diagnostics.observedResourceUrls
             val title = diagnostics.pageTitle
             submitState = RecoverySubmitState.Sending
-            onSubmitRecovery(submittedUrl, payloadResources, title) { result ->
-                if (isDisposed.get()) return@onSubmitRecovery
-                submitState = result.fold(
-                    onSuccess = { RecoverySubmitState.AcceptedByBridge(submittedUrl) },
-                    onFailure = { err ->
-                        RecoverySubmitState.Failed(err.message ?: "Error desconocido al enviar.")
+            val pageUrl = webView.url.orEmpty()
+            val userAgent = observedMediaUserAgent ?: webView.settings.userAgentString.orEmpty()
+            val pageOrigin = runCatching {
+                Uri.parse(pageUrl).let { uri -> "${uri.scheme}://${uri.authority}" }
+            }.getOrDefault("")
+            val origin = observedMediaOrigin ?: pageOrigin
+            val referer = observedMediaReferer ?: pageUrl
+            val thirdPartyAllowed = CookieManager.getInstance().acceptThirdPartyCookies(webView)
+            submitScope.launch {
+                val cookieInfoSupported = WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)
+                val cookieSnapshots = if (cookieInfoSupported) {
+                    withContext(Dispatchers.IO) {
+                        val manager = CookieManager.getInstance()
+                        (payloadResources + submittedUrl)
+                            .distinct()
+                            .filter { StripchatRecoveryAnalyzer.isAllowedEcosystemUrl(it) }
+                            .take(StripchatRecoveryAnalyzer.MAX_OBSERVED_URLS)
+                            .flatMap { resourceUrl ->
+                                runCatching {
+                                    CookieManagerCompat.getCookieInfo(manager, resourceUrl)
+                                        .map { info -> StripchatBrowserCookieSnapshot(resourceUrl, info) }
+                                }.getOrDefault(emptyList())
+                            }
+                            .take(MAX_COOKIE_SNAPSHOTS)
                     }
+                } else {
+                    emptyList()
+                }
+                val requestContext = StripchatBrowserRequestContext(
+                    topLevelUrl = pageUrl,
+                    referer = referer,
+                    origin = origin,
+                    userAgent = userAgent,
+                    allowThirdPartyCookies = thirdPartyAllowed,
+                    cookieInfoSupported = cookieInfoSupported,
+                    cookies = cookieSnapshots
                 )
+                requestContextStatus = if (cookieInfoSupported) {
+                    "Contexto WebView: ${cookieSnapshots.size} cookies con alcance; valores ocultos. " +
+                        if (observedMediaReferer != null) "Referer observado." else "Referer de página (fallback)."
+                } else {
+                    "WebView no ofrece atributos de cookies; se enviará sin cookies multimedia."
+                }
+                onSubmitRecovery(submittedUrl, payloadResources, title, requestContext) { result ->
+                    if (isDisposed.get()) return@onSubmitRecovery
+                    submitState = result.fold(
+                        onSuccess = { RecoverySubmitState.AcceptedByBridge(submittedUrl) },
+                        onFailure = { err ->
+                            RecoverySubmitState.Failed(err.message ?: "Error desconocido al enviar.")
+                        }
+                    )
+                }
             }
         },
         webViewSlot = {
@@ -303,6 +379,7 @@ internal fun StripchatRecoveryDialogScaffold(
     inspectionPhase: RecoveryInspectionPhase,
     inspectionError: String?,
     submitState: RecoverySubmitState,
+    requestContextStatus: String? = null,
     onDismiss: () -> Unit,
     onRescan: () -> Unit,
     onReload: () -> Unit,
@@ -347,7 +424,8 @@ internal fun StripchatRecoveryDialogScaffold(
                     diagnostics = diagnostics,
                     inspectionPhase = inspectionPhase,
                     inspectionError = inspectionError,
-                    submitState = submitState
+                    submitState = submitState,
+                    requestContextStatus = requestContextStatus
                 )
 
                 webViewSlot()
@@ -426,7 +504,8 @@ private fun RecoveryDiagnosticsPanel(
     diagnostics: RecoveryDiagnostics,
     inspectionPhase: RecoveryInspectionPhase,
     inspectionError: String?,
-    submitState: RecoverySubmitState
+    submitState: RecoverySubmitState,
+    requestContextStatus: String?
 ) {
     val palette = LocalAeroPalette.current
     val (statusText, statusColor) = when (inspectionPhase) {
@@ -496,6 +575,14 @@ private fun RecoveryDiagnosticsPanel(
                     modifier = Modifier.testTag("recovery_discard_summary")
                 )
             }
+            requestContextStatus?.let { contextStatus ->
+                Text(
+                    text = contextStatus,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                    modifier = Modifier.testTag("recovery_cookie_context_status")
+                )
+            }
 
             when (submitState) {
                 RecoverySubmitState.Idle -> Unit
@@ -526,6 +613,31 @@ private fun RecoveryDiagnosticsPanel(
             }
         }
     }
+}
+
+private const val MAX_COOKIE_SNAPSHOTS = 128
+
+private fun headerValue(headers: Map<String, String>, name: String): String? =
+    headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }
+        ?.value
+        ?.takeIf { it.isNotBlank() }
+
+private fun isAllowedStripchatPageUrl(raw: String): Boolean {
+    val uri = Uri.parse(raw)
+    val host = uri.host?.lowercase().orEmpty()
+    return uri.scheme.equals("https", ignoreCase = true) &&
+        (host == "stripchat.com" || host.endsWith(".stripchat.com"))
+}
+
+private fun isAllowedStripchatOrigin(raw: String): Boolean = isAllowedStripchatPageUrl(raw)
+
+private fun isDoppioMediaUrl(raw: String): Boolean {
+    val uri = Uri.parse(raw)
+    val host = uri.host?.lowercase().orEmpty()
+    return uri.scheme.equals("https", ignoreCase = true) &&
+        listOf("doppiocdn.com", "doppiocdn.net").any { suffix ->
+            host == suffix || host.endsWith(".$suffix")
+        }
 }
 
 private fun sourceLabel(source: RecoveryResourceSource): String = when (source) {

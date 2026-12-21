@@ -69,10 +69,11 @@ type camResponse struct {
 // BrowserRecoveryPayload is submitted on-demand by the Android WebView recovery
 // bridge (or desktop browser fallback) for a single Stripchat channel.
 type BrowserRecoveryPayload struct {
-	Username     string   `json:"username"`
-	PlaylistURL  string   `json:"playlist_url"`
-	ResourceURLs []string `json:"resource_urls,omitempty"`
-	PageTitle    string   `json:"page_title,omitempty"`
+	Username       string                                `json:"username"`
+	PlaylistURL    string                                `json:"playlist_url"`
+	ResourceURLs   []string                              `json:"resource_urls,omitempty"`
+	PageTitle      string                                `json:"page_title,omitempty"`
+	RequestContext internal.StripchatMediaRequestContext `json:"request_context,omitempty"`
 }
 
 type recoveryHint struct {
@@ -134,10 +135,11 @@ func SubmitBrowserRecovery(payload BrowserRecoveryPayload) error {
 	}
 
 	clean := BrowserRecoveryPayload{
-		Username:     username,
-		PlaylistURL:  playlistURL,
-		ResourceURLs: filteredResources,
-		PageTitle:    strings.TrimSpace(payload.PageTitle),
+		Username:       username,
+		PlaylistURL:    playlistURL,
+		ResourceURLs:   filteredResources,
+		PageTitle:      strings.TrimSpace(payload.PageTitle),
+		RequestContext: payload.RequestContext,
 	}
 
 	now := time.Now()
@@ -361,6 +363,8 @@ func (s *Stripchat) FetchStream(ctx context.Context, req *internal.Req, username
 	if hint, ok := ConsumeBrowserRecovery(username); ok {
 		recoveredInfo, recErr := buildStreamInfoFromRecoveryHint(ctx, hint, cfg)
 		if recErr == nil && recoveredInfo != nil {
+			recoveredInfo.RecoveryWarnings = append(recoveredInfo.RecoveryWarnings,
+				"channel-info API failed; using the submitted browser recovery playlist")
 			if cfg.Debug {
 				fmt.Printf("[DEBUG] stripchat: using browser recovery hint for %s\n", username)
 			}
@@ -379,7 +383,7 @@ func (s *Stripchat) FetchStream(ctx context.Context, req *internal.Req, username
 	if cfg.Debug {
 		fmt.Printf("[DEBUG] stripchat browser fallback failed for %s: %v\n", username, browserErr)
 	}
-	return nil, err
+	return nil, fmt.Errorf("Stripchat channel-info request failed: %w", err)
 }
 
 func buildStreamInfoFromRecoveryHint(ctx context.Context, hint BrowserRecoveryPayload, cfg *entity.Config) (*site.StreamInfo, error) {
@@ -389,8 +393,14 @@ func buildStreamInfoFromRecoveryHint(ctx context.Context, hint BrowserRecoveryPa
 		CDNReferer:   baseDomain,
 		MouflonPDKey: "auto",
 		RoomTitle:    hint.PageTitle,
+		MediaClient:  internal.NewStripchatMediaReq(hint.RequestContext, cfg),
 	}
 	populateBrowserMetadataFromResources(info, hint.ResourceURLs)
+	if !hint.RequestContext.CookieInfoSupported {
+		info.RecoveryWarnings = append(info.RecoveryWarnings, "WebView cookie attributes unavailable; media request sent without browser cookies")
+	} else if len(hint.RequestContext.Cookies) == 0 {
+		info.RecoveryWarnings = append(info.RecoveryWarnings, "WebView returned no scoped cookies for observed recovery resources")
+	}
 	if cfg.StripchatPDKey != "" {
 		info.MouflonPDKey = cfg.StripchatPDKey
 		return info, nil
@@ -398,7 +408,8 @@ func buildStreamInfoFromRecoveryHint(ctx context.Context, hint BrowserRecoveryPa
 
 	// Attempt to learn a scoped MOUFLON mask when both playlist and segment URLs are available.
 	if len(hint.ResourceURLs) > 0 {
-		if playlistBody, err := internal.NewMediaReqWithReferer(baseDomain, cfg).Get(ctx, hint.PlaylistURL); err == nil {
+		playlistBody, err := info.MediaClient.Get(ctx, hint.PlaylistURL)
+		if err == nil {
 			pkey := ParsePKeyFromURL(hint.PlaylistURL)
 			if pkey == "" {
 				pkey = ParsePKeyFromMaster(playlistBody)
@@ -407,8 +418,11 @@ func buildStreamInfoFromRecoveryHint(ctx context.Context, hint BrowserRecoveryPa
 			if learnBrowserDecryptMaskScoped(scope, playlistBody, hint.ResourceURLs, cfg) {
 				info.MouflonPDKey = "derived"
 			}
-		} else if cfg.Debug {
-			fmt.Printf("[DEBUG] stripchat recovery playlist prefetch failed for %s: %v\n", hint.Username, err)
+		} else {
+			info.RecoveryWarnings = append(info.RecoveryWarnings, "browser recovery playlist prefetch failed")
+			if cfg.Debug {
+				fmt.Printf("[DEBUG] stripchat recovery playlist prefetch failed for %s (%T)\n", hint.Username, err)
+			}
 		}
 	}
 	return info, nil

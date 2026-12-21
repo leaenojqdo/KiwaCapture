@@ -2,9 +2,13 @@ package chaturbate
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/HeapOfChaos/goondvr/entity"
@@ -24,7 +28,9 @@ func TestChaturbatePlaylistLeavesPlainHLSUnchanged(t *testing.T) {
 
 func TestChaturbateFetchPlaylistDoesNotAcquireStripchatMouflonState(t *testing.T) {
 	body := "#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:2.0,\nsegment-001.ts\n"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	var receivedCookie string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedCookie = r.Header.Get("Cookie")
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		_, _ = w.Write([]byte(body))
 	}))
@@ -38,7 +44,9 @@ func TestChaturbateFetchPlaylistDoesNotAcquireStripchatMouflonState(t *testing.T
 		30,
 		"",
 		"",
-		&entity.Config{Domain: "https://chaturbate.com/"},
+		&entity.Config{
+			Domain: "https://chaturbate.com/", ChaturbateCookies: "cb_session=private", StripchatCookies: "sc_session=private",
+		},
 	)
 	if err != nil {
 		t.Fatalf("FetchPlaylist failed for plain Chaturbate HLS: %v", err)
@@ -51,6 +59,85 @@ func TestChaturbateFetchPlaylistDoesNotAcquireStripchatMouflonState(t *testing.T
 	}
 	if playlist.MouflonPDKey != "" || playlist.MouflonScope != "" {
 		t.Fatalf("plain Chaturbate playlist acquired Stripchat state: pdkey=%q scope=%q", playlist.MouflonPDKey, playlist.MouflonScope)
+	}
+	if receivedCookie != "" {
+		t.Fatalf("Chaturbate media request unexpectedly sent cookies")
+	}
+}
+
+func TestFetchPlaylistWithClientReusesStripchatContextForSegments(t *testing.T) {
+	var playlistHeaders, segmentHeaders []http.Header
+	var keyHeaders []http.Header
+	key := []byte("0123456789abcdef")
+	iv := make([]byte, aes.BlockSize)
+	iv[aes.BlockSize-1] = 1
+	plain := []byte("simulated HLS segment")
+	pad := aes.BlockSize - len(plain)%aes.BlockSize
+	for i := 0; i < pad; i++ {
+		plain = append(plain, byte(pad))
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted := make([]byte, len(plain))
+	cipher.NewCBCEncrypter(block, iv).CryptBlocks(encrypted, plain)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/media.m3u8":
+			playlistHeaders = append(playlistHeaders, r.Header.Clone())
+			_, _ = fmt.Fprint(w, "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-TARGETDURATION:1\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n#EXTINF:1.0,\nsegment-001.ts\n")
+		case "/key.bin":
+			keyHeaders = append(keyHeaders, r.Header.Clone())
+			_, _ = w.Write(key)
+		case "/segment-001.ts":
+			segmentHeaders = append(segmentHeaders, r.Header.Clone())
+			_, _ = w.Write(encrypted)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	mediaClient := internal.NewStripchatMediaReq(internal.StripchatMediaRequestContext{
+		TopLevelURL: "https://stripchat.com/demo",
+		Referer:     "https://stripchat.com/demo",
+		Origin:      "https://stripchat.com",
+		UserAgent:   "WebView-Stripchat-Test",
+	})
+	playlist, err := FetchPlaylistWithClient(
+		context.Background(), server.URL+"/media.m3u8", 720, 30, "", mediaClient,
+		&entity.Config{StripchatDomain: "https://stripchat.com/"},
+	)
+	if err != nil {
+		t.Fatalf("FetchPlaylistWithClient failed: %v", err)
+	}
+	stop := errors.New("stop after first simulated segment")
+	watchErr := playlist.WatchSegments(context.Background(), func(segment []byte, _ float64) error {
+		if string(segment) != "simulated HLS segment" {
+			t.Fatalf("decrypted segment = %q", segment)
+		}
+		return stop
+	})
+	if !errors.Is(watchErr, stop) {
+		t.Fatalf("WatchSegments error = %v, want simulated stop", watchErr)
+	}
+	if len(playlistHeaders) < 2 || len(keyHeaders) != 1 || len(segmentHeaders) != 1 {
+		t.Fatalf("playlist requests=%d key requests=%d segment requests=%d", len(playlistHeaders), len(keyHeaders), len(segmentHeaders))
+	}
+	for _, headers := range []http.Header{playlistHeaders[0], playlistHeaders[1], keyHeaders[0], segmentHeaders[0]} {
+		if got := headers.Get("User-Agent"); got != "WebView-Stripchat-Test" {
+			t.Fatalf("User-Agent = %q", got)
+		}
+		if got := headers.Get("Referer"); got != "https://stripchat.com/demo" {
+			t.Fatalf("Referer = %q", got)
+		}
+		if got := headers.Get("Cookie"); got != "" {
+			t.Fatalf("local simulated resource received unexpected cookie")
+		}
+	}
+	if !strings.Contains(playlist.PlaylistURL, "media.m3u8") {
+		t.Fatalf("unexpected playlist URL %q", playlist.PlaylistURL)
 	}
 }
 

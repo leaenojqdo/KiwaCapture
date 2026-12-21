@@ -2,6 +2,9 @@ package chaturbate
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -413,6 +416,24 @@ func FetchPlaylist(ctx context.Context, hlsSource string, resolution, framerate 
 	} else {
 		client = internal.NewMediaReq(cfg)
 	}
+	return fetchPlaylistWithClient(ctx, hlsSource, resolution, framerate, mouflonPDKey, client, false, cfg)
+}
+
+// FetchPlaylistWithClient runs the same HLS parser and segment pipeline with
+// an explicitly selected per-stream client. The default FetchPlaylist path
+// above remains unchanged for Chaturbate and existing callers.
+func FetchPlaylistWithClient(ctx context.Context, hlsSource string, resolution, framerate int, mouflonPDKey string, client *internal.Req, config ...*entity.Config) (*Playlist, error) {
+	return fetchPlaylistWithClient(ctx, hlsSource, resolution, framerate, mouflonPDKey, client, true, config...)
+}
+
+func fetchPlaylistWithClient(ctx context.Context, hlsSource string, resolution, framerate int, mouflonPDKey string, client *internal.Req, fetchHLSKeys bool, config ...*entity.Config) (*Playlist, error) {
+	cfg := configForPlaylist(config)
+	if hlsSource == "" {
+		return nil, internal.ErrChannelOffline
+	}
+	if client == nil {
+		client = internal.NewMediaReq(cfg)
+	}
 	var (
 		resp        string
 		err         error
@@ -433,6 +454,9 @@ func FetchPlaylist(ctx context.Context, hlsSource string, resolution, framerate 
 		}
 	}
 	if err != nil {
+		if fetchHLSKeys {
+			return nil, fmt.Errorf("download main HLS playlist: %w", err)
+		}
 		if len(candidates) > 1 {
 			return nil, fmt.Errorf("failed to fetch HLS source: %w: %v", internal.ErrCDNError, err)
 		}
@@ -483,6 +507,9 @@ func FetchPlaylist(ctx context.Context, hlsSource string, resolution, framerate 
 
 	playlist, err := ParsePlaylist(resp, resolvedHLS, resolution, framerate, cfg.Debug)
 	if err != nil {
+		if fetchHLSKeys {
+			return nil, fmt.Errorf("interpret main HLS playlist: %w", err)
+		}
 		return nil, err
 	}
 	if mouflonSuffix != "" {
@@ -498,6 +525,7 @@ func FetchPlaylist(ctx context.Context, hlsSource string, resolution, framerate 
 	playlist.MouflonScope = mouflonScope
 	playlist.Config = cfg
 	playlist.Debug = cfg.Debug
+	playlist.fetchHLSKeys = fetchHLSKeys
 	return playlist, nil
 }
 
@@ -557,6 +585,7 @@ type Playlist struct {
 	MouflonScope     string        // scoped cache key for concurrent Stripchat channels
 	Config           *entity.Config
 	Debug            bool
+	fetchHLSKeys     bool
 }
 
 // VideoResolution represents a video resolution and its corresponding framerate URLs.
@@ -823,6 +852,7 @@ func (p *Playlist) watchVideoOnlySegments(ctx context.Context, handler WatchHand
 	// at 0:00 instead of the CDN's absolute stream uptime. Always attempt
 	// this — extractAllTrackBaseTimes returns nil on non-fMP4 (.ts) data.
 	var trackBaseTimes map[uint32]uint64
+	keyCache := make(map[string][]byte)
 
 	for {
 		resp, err := client.Get(ctx, p.PlaylistURL)
@@ -937,6 +967,12 @@ func (p *Playlist) watchVideoOnlySegments(ctx context.Context, handler WatchHand
 				}
 				break
 			}
+			if p.fetchHLSKeys {
+				resp, err = p.decryptHLSKeySegment(ctx, client, v.Key, p.RootURL, v.SeqId, resp, keyCache)
+				if err != nil {
+					return fmt.Errorf("download/decrypt HLS key or segment: %w", err)
+				}
+			}
 			// Normalise fMP4 tfdt so playback starts at 0:00 (all tracks).
 			if trackBaseTimes == nil {
 				trackBaseTimes = extractAllTrackBaseTimes(resp)
@@ -951,6 +987,80 @@ func (p *Playlist) watchVideoOnlySegments(ctx context.Context, handler WatchHand
 
 		<-time.After(1 * time.Second)
 	}
+}
+
+func (p *Playlist) decryptHLSKeySegment(ctx context.Context, client *internal.Req, key *m3u8.Key, playlistURL string, sequence uint64, segment []byte, keyCache map[string][]byte) ([]byte, error) {
+	if key == nil || strings.EqualFold(key.Method, "NONE") {
+		return segment, nil
+	}
+	if !strings.EqualFold(key.Method, "AES-128") {
+		return nil, fmt.Errorf("unsupported HLS key method %q", key.Method)
+	}
+	if key.Keyformat != "" && !strings.EqualFold(key.Keyformat, "identity") {
+		return nil, fmt.Errorf("unsupported HLS key format %q", key.Keyformat)
+	}
+	keyURL := resolveHLSURL(playlistURL, key.URI)
+	if keyURL == "" {
+		return nil, errors.New("HLS AES-128 key URI is empty")
+	}
+	keyBytes, ok := keyCache[keyURL]
+	if !ok {
+		var err error
+		keyBytes, err = client.GetBytes(ctx, keyURL)
+		if err != nil {
+			return nil, fmt.Errorf("download HLS AES-128 key: %w", err)
+		}
+		if len(keyBytes) != aes.BlockSize {
+			return nil, fmt.Errorf("invalid HLS AES-128 key length %d", len(keyBytes))
+		}
+		keyCache[keyURL] = append([]byte(nil), keyBytes...)
+	}
+	if len(segment) == 0 || len(segment)%aes.BlockSize != 0 {
+		return nil, fmt.Errorf("invalid AES-128 segment length %d", len(segment))
+	}
+	block, err := aes.NewCipher(keyBytes)
+	if err != nil {
+		return nil, err
+	}
+	iv, err := parseHLSIV(key.IV, sequence)
+	if err != nil {
+		return nil, err
+	}
+	plain := make([]byte, len(segment))
+	cipher.NewCBCDecrypter(block, iv).CryptBlocks(plain, segment)
+	if len(plain) == 0 {
+		return nil, errors.New("empty decrypted HLS segment")
+	}
+	padding := int(plain[len(plain)-1])
+	if padding < 1 || padding > aes.BlockSize || padding > len(plain) {
+		return nil, errors.New("invalid AES-128 segment padding")
+	}
+	for _, value := range plain[len(plain)-padding:] {
+		if int(value) != padding {
+			return nil, errors.New("invalid AES-128 segment padding")
+		}
+	}
+	return plain[:len(plain)-padding], nil
+}
+
+func parseHLSIV(raw string, sequence uint64) ([]byte, error) {
+	iv := make([]byte, aes.BlockSize)
+	if strings.TrimSpace(raw) == "" {
+		for i := 0; i < 8; i++ {
+			iv[aes.BlockSize-1-i] = byte(sequence >> (8 * i))
+		}
+		return iv, nil
+	}
+	clean := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(raw), "0x"), "0X")
+	if len(clean)%2 != 0 || len(clean) > aes.BlockSize*2 {
+		return nil, errors.New("invalid HLS AES-128 IV")
+	}
+	decoded, err := hex.DecodeString(clean)
+	if err != nil {
+		return nil, errors.New("invalid HLS AES-128 IV")
+	}
+	copy(iv[len(iv)-len(decoded):], decoded)
+	return iv, nil
 }
 
 // watchMuxedSegments polls both video and audio LL-HLS playlists, combines their
@@ -974,6 +1084,7 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 	var audioInitBytes []byte
 	initWritten := false
 	consecutiveErrors := 0
+	keyCache := make(map[string][]byte)
 	videoTimescale := uint32(0)
 	audioTimescale := uint32(0)
 
@@ -1175,6 +1286,9 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 		type segInfo struct {
 			url      string
 			duration float64
+			key      *m3u8.Key
+			sequence uint64
+			rootURL  string
 		}
 		var newVideoSegs []segInfo
 		for _, v := range videoPlaylist.Segments {
@@ -1199,6 +1313,9 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 			newVideoSegs = append(newVideoSegs, segInfo{
 				url:      resolveHLSURL(p.RootURL, v.URI),
 				duration: v.Duration,
+				key:      v.Key,
+				sequence: v.SeqId,
+				rootURL:  p.RootURL,
 			})
 		}
 		var newAudioSegs []segInfo
@@ -1224,6 +1341,9 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 			newAudioSegs = append(newAudioSegs, segInfo{
 				url:      resolveHLSURL(p.AudioPlaylistURL, v.URI),
 				duration: v.Duration,
+				key:      v.Key,
+				sequence: v.SeqId,
+				rootURL:  p.AudioPlaylistURL,
 			})
 		}
 
@@ -1258,6 +1378,12 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 						retry.DelayType(retry.FixedDelay),
 					)
 					if err == nil {
+						if p.fetchHLSKeys {
+							segBytes, err = p.decryptHLSKeySegment(ctx, client, vseg.key, vseg.rootURL, vseg.sequence, segBytes, keyCache)
+						}
+						if err != nil {
+							return fmt.Errorf("decrypt video HLS key/segment: %w", err)
+						}
 						rawVideo = segBytes
 						chunkDuration = vseg.duration
 						if !videoBaseSet {
@@ -1281,6 +1407,12 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 					if err != nil {
 						fmt.Printf("[WARN] audio seg download failed: %v\n", err)
 					} else {
+						if p.fetchHLSKeys {
+							segBytes, err = p.decryptHLSKeySegment(ctx, client, aseg.key, aseg.rootURL, aseg.sequence, segBytes, keyCache)
+						}
+						if err != nil {
+							return fmt.Errorf("decrypt audio HLS key/segment: %w", err)
+						}
 						rawAudio = segBytes
 						if !audioBaseSet {
 							if t, ok := extractMoofFirstTfdt(segBytes); ok {
@@ -1340,6 +1472,12 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 				fmt.Printf("[WARN] video seg download failed: %v\n", err)
 				continue
 			}
+			if p.fetchHLSKeys {
+				segBytes, err = p.decryptHLSKeySegment(ctx, client, vseg.key, vseg.rootURL, vseg.sequence, segBytes, keyCache)
+				if err != nil {
+					return fmt.Errorf("decrypt video HLS key/segment: %w", err)
+				}
+			}
 
 			rawTfdt, ok := extractMoofFirstTfdt(segBytes)
 			if !videoBaseSet && ok {
@@ -1366,6 +1504,12 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 			if err != nil {
 				fmt.Printf("[WARN] audio seg download failed: %v\n", err)
 				continue
+			}
+			if p.fetchHLSKeys {
+				segBytes, err = p.decryptHLSKeySegment(ctx, client, aseg.key, aseg.rootURL, aseg.sequence, segBytes, keyCache)
+				if err != nil {
+					return fmt.Errorf("decrypt audio HLS key/segment: %w", err)
+				}
 			}
 
 			rawTfdt, ok := extractMoofFirstTfdt(segBytes)

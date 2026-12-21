@@ -5,10 +5,15 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/HeapOfChaos/goondvr/entity"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestCreateTransportDoesNotDisableTLSVerification(t *testing.T) {
 	transport := CreateTransport()
@@ -32,7 +37,9 @@ func TestHTTP403IsNotClassifiedAsPrivateStream(t *testing.T) {
 	}
 
 	httpReq, cancel, err := req.CreateRequest(context.Background(), srv.URL)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer cancel()
 	if _, err := req.DoRequest(httpReq); !errors.Is(err, ErrHTTPForbidden) || errors.Is(err, ErrPrivateStream) {
 		t.Fatalf("DoRequest HTTP 403 classification = %v", err)
@@ -41,13 +48,15 @@ func TestHTTP403IsNotClassifiedAsPrivateStream(t *testing.T) {
 
 func TestReqUsesInjectedConfigWithoutGlobalConfig(t *testing.T) {
 	cfg := &entity.Config{
-		Domain:   "https://example.test/",
-		Cookies:  "session=secret-value",
+		Domain:    "https://example.test/",
+		Cookies:   "session=secret-value",
 		UserAgent: "KiwaCapture-Test",
 	}
 	req := NewReq(cfg)
 	httpReq, cancel, err := req.CreateRequest(context.Background(), "https://example.test/api/chatvideocontext/sample/")
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer cancel()
 
 	if got := httpReq.Header.Get("User-Agent"); got != cfg.UserAgent {
@@ -152,6 +161,111 @@ func TestStripchatDoesNotInheritLegacyChaturbateCookies(t *testing.T) {
 	}
 }
 
+func TestStripchatMediaCookieScopeAppliesToFutureMatchingPathsOnly(t *testing.T) {
+	requestContext := StripchatMediaRequestContext{
+		TopLevelURL:            "https://stripchat.com/demo",
+		Referer:                "https://stripchat.com/demo",
+		AllowThirdPartyCookies: true,
+		Cookies: []StripchatMediaCookieSnapshot{{
+			SourceURL:     "https://media-hls.doppiocdn.net/hls/demo/master.m3u8",
+			SetCookieInfo: "media_session=test-value; Domain=.doppiocdn.net; Path=/hls/demo; Secure; SameSite=None",
+		}},
+	}
+	req := NewStripchatMediaReq(requestContext)
+	gotCookies := map[string]string{}
+	req.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		gotCookies[r.URL.Host+r.URL.Path] = r.Header.Get("Cookie")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       http.NoBody,
+			Request:    r,
+		}, nil
+	})
+
+	for _, target := range []string{
+		"https://media-hls.doppiocdn.net/hls/demo/master.m3u8",
+		"https://edge-hls.doppiocdn.net/hls/demo/segment-900.ts",
+		"https://media-hls.doppiocdn.net/private/segment.ts",
+		"https://attacker.example/hls/demo/segment.ts",
+	} {
+		if _, err := req.GetBytes(context.Background(), target); err != nil {
+			t.Fatalf("GET %s: %v", target, err)
+		}
+	}
+	if got := gotCookies["media-hls.doppiocdn.net/hls/demo/master.m3u8"]; got != "media_session=test-value" {
+		t.Fatalf("playlist cookie = %q", got)
+	}
+	if got := gotCookies["edge-hls.doppiocdn.net/hls/demo/segment-900.ts"]; got != "media_session=test-value" {
+		t.Fatalf("future matching segment cookie = %q", got)
+	}
+	if got := gotCookies["media-hls.doppiocdn.net/private/segment.ts"]; got != "" {
+		t.Fatalf("cookie escaped Path scope: %q", got)
+	}
+	if got := gotCookies["attacker.example/hls/demo/segment.ts"]; got != "" {
+		t.Fatalf("cookie reached unauthorized host: %q", got)
+	}
+}
+
+func TestStripchatMediaRedirectDoesNotLeakCookieAcrossDomains(t *testing.T) {
+	requestContext := StripchatMediaRequestContext{
+		TopLevelURL:            "https://stripchat.com/demo",
+		Referer:                "https://stripchat.com/demo",
+		AllowThirdPartyCookies: true,
+		Cookies: []StripchatMediaCookieSnapshot{{
+			SourceURL:     "https://media-hls.doppiocdn.net/hls/demo/master.m3u8",
+			SetCookieInfo: "media_session=test-value; Domain=.doppiocdn.net; Path=/hls/demo; Secure; SameSite=None",
+		}},
+	}
+	req := NewStripchatMediaReq(requestContext)
+	var initialCookie, redirectedCookie string
+	req.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "media-hls.doppiocdn.net" {
+			initialCookie = r.Header.Get("Cookie")
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Header:     http.Header{"Location": []string{"https://attacker.example/next"}},
+				Body:       http.NoBody,
+				Request:    r,
+			}, nil
+		}
+		redirectedCookie = r.Header.Get("Cookie")
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody, Request: r}, nil
+	})
+	if _, err := req.GetBytes(context.Background(), "https://media-hls.doppiocdn.net/hls/demo/master.m3u8"); err != nil {
+		t.Fatal(err)
+	}
+	if initialCookie != "media_session=test-value" {
+		t.Fatalf("initial request cookie = %q", initialCookie)
+	}
+	if redirectedCookie != "" {
+		t.Fatalf("redirected request leaked cookie: %q", redirectedCookie)
+	}
+}
+
+func TestStripchatMediaRejectsSameSiteAndPartitionedCrossSiteCookies(t *testing.T) {
+	for _, cookieInfo := range []string{
+		"lax=value; Domain=.doppiocdn.net; Path=/; Secure; SameSite=Lax",
+		"partitioned=value; Domain=.doppiocdn.net; Path=/; Secure; SameSite=None; Partitioned",
+	} {
+		t.Run(cookieInfo, func(t *testing.T) {
+			media := NewStripchatMediaReq(StripchatMediaRequestContext{
+				TopLevelURL:            "https://stripchat.com/demo",
+				Referer:                "https://stripchat.com/demo",
+				AllowThirdPartyCookies: true,
+				Cookies: []StripchatMediaCookieSnapshot{{
+					SourceURL:     "https://media-hls.doppiocdn.net/hls/demo/master.m3u8",
+					SetCookieInfo: cookieInfo,
+				}},
+			})
+			u, _ := url.Parse("https://media-hls.doppiocdn.net/hls/demo/master.m3u8")
+			if got := media.client.Jar.Cookies(u); len(got) != 0 {
+				t.Fatalf("unexpected cross-site cookie count %d", len(got))
+			}
+		})
+	}
+}
+
 func TestHTTPStatusClassification(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -217,4 +331,3 @@ func TestSafeCheckRedirectStripsCookiesAcrossHosts(t *testing.T) {
 		t.Fatalf("redirect leaked Authorization: %q", got)
 	}
 }
-

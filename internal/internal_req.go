@@ -20,11 +20,13 @@ import (
 
 // Req represents an HTTP client with customized settings and strict host isolation.
 type Req struct {
-	Config  *entity.Config
-	client  *http.Client
-	isMedia bool   // when true, omits browser-spoofing headers and cookies for CDN requests
-	referer string // CDN Referer/Origin override; only used when isMedia is true
-	service string // optional service hint: "chaturbate", "stripchat", or "" (derived from host)
+	Config         *entity.Config
+	client         *http.Client
+	isMedia        bool   // when true, omits browser-spoofing headers and cookies for CDN requests
+	referer        string // CDN Referer/Origin override; only used when isMedia is true
+	service        string // optional service hint: "chaturbate", "stripchat", or "" (derived from host)
+	mediaOrigin    string
+	mediaUserAgent string
 }
 
 func newHTTPClient() *http.Client {
@@ -101,6 +103,45 @@ func NewMediaReqWithReferer(referer string, config ...*entity.Config) *Req {
 		client:  newHTTPClient(),
 		isMedia: true,
 		referer: referer,
+	}
+}
+
+// NewStripchatMediaReq creates a per-stream media client using only browser
+// cookie snapshots whose Set-Cookie attributes match the observed HTTPS URL.
+// The jar is seeded once and ignores cookies returned by HTTP responses, so a
+// Cloudflare response cannot silently establish a reusable session.
+func NewStripchatMediaReq(requestContext StripchatMediaRequestContext, config ...*entity.Config) *Req {
+	cfg := runtimeConfig(config)
+	referer := strings.TrimSpace(requestContext.Referer)
+	refererURL, refererErr := url.Parse(referer)
+	if refererErr != nil || !strings.EqualFold(refererURL.Scheme, "https") || !isAllowedStripchatPageHost(refererURL.Hostname()) {
+		referer = cfg.EffectiveStripchatDomain()
+	}
+	refererURL, _ = url.Parse(referer)
+	origin := ""
+	if refererURL != nil && refererURL.Scheme != "" && refererURL.Host != "" {
+		origin = refererURL.Scheme + "://" + refererURL.Host
+	}
+	topLevelURL := strings.TrimSpace(requestContext.TopLevelURL)
+	if top, err := url.Parse(topLevelURL); err != nil || !strings.EqualFold(top.Scheme, "https") || !isAllowedStripchatPageHost(top.Hostname()) {
+		topLevelURL = referer
+	}
+	jar := newStripchatCookieJar(topLevelURL, requestContext.AllowThirdPartyCookies)
+	jar.seedSnapshots(requestContext.Cookies)
+	userAgent := strings.TrimSpace(requestContext.UserAgent)
+	if len(userAgent) > 512 || strings.ContainsAny(userAgent, "\r\n") {
+		userAgent = ""
+	}
+	client := newHTTPClient()
+	client.Jar = jar
+	return &Req{
+		Config:         cfg,
+		client:         client,
+		isMedia:        true,
+		service:        "stripchat",
+		referer:        referer,
+		mediaOrigin:    origin,
+		mediaUserAgent: userAgent,
 	}
 }
 
@@ -305,7 +346,15 @@ func (h *Req) SetRequestHeaders(req *http.Request) {
 			}
 		}
 		req.Header.Set("Referer", ref)
-		req.Header.Set("Origin", strings.TrimRight(ref, "/"))
+		origin := h.mediaOrigin
+		if origin == "" {
+			if u, err := url.Parse(ref); err == nil && u.Scheme != "" && u.Host != "" {
+				origin = u.Scheme + "://" + u.Host
+			} else {
+				origin = strings.TrimRight(ref, "/")
+			}
+		}
+		req.Header.Set("Origin", origin)
 	} else {
 		domain := cfg.EffectiveChaturbateDomain()
 		if h.isStripchatTarget(req.URL) {
@@ -325,7 +374,11 @@ func (h *Req) SetRequestHeaders(req *http.Request) {
 		// Do NOT send it to CDN media hosts (mmcdn.com / doppiocdn) as it may cause rejection.
 		req.Header.Set("X-Requested-With", "XMLHttpRequest")
 	}
-	if ua := h.resolveUserAgent(req.URL, cfg); ua != "" {
+	ua := h.mediaUserAgent
+	if ua == "" {
+		ua = h.resolveUserAgent(req.URL, cfg)
+	}
+	if ua != "" {
 		req.Header.Set("User-Agent", ua)
 	}
 	if cookies := h.resolveCookies(req.URL, cfg); cookies != "" {

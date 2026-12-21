@@ -6,7 +6,10 @@ import io.github.leaenojqdo.kiwacapture.domain.model.ChannelVisualStatus
 import io.github.leaenojqdo.kiwacapture.domain.model.SupportedSite
 import io.github.leaenojqdo.kiwacapture.engine.EngineInitConfig
 import io.github.leaenojqdo.kiwacapture.engine.EngineJsonCodec
+import io.github.leaenojqdo.kiwacapture.engine.StripchatBrowserCookieSnapshot
+import io.github.leaenojqdo.kiwacapture.engine.StripchatBrowserRequestContext
 import io.github.leaenojqdo.kiwacapture.security.LogRedactor
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -169,6 +172,38 @@ class EngineJsonCodecTest {
         assertTrue(json.contains("media-hls.doppiocdn.com"))
         assertTrue(json.contains("edge-hls.doppiocdn.net"))
         assertTrue(json.contains(""""page_title":"model1 live""""))
+    }
+
+    @Test
+    fun `browser recovery carries scoped WebView cookie attributes`() {
+        val json = EngineJsonCodec.encodeBrowserRecovery(
+            channelId = "stripchat__model1",
+            username = "model1",
+            playlistUrl = "https://media-hls.doppiocdn.net/hls/model1/master.m3u8",
+            resourceUrls = listOf("https://media-hls.doppiocdn.net/hls/model1/segment.ts"),
+            requestContext = StripchatBrowserRequestContext(
+                topLevelUrl = "https://stripchat.com/model1",
+                referer = "https://stripchat.com/model1",
+                origin = "https://stripchat.com",
+                userAgent = "WebView-Test-UA",
+                allowThirdPartyCookies = true,
+                cookieInfoSupported = true,
+                cookies = listOf(
+                    StripchatBrowserCookieSnapshot(
+                        sourceUrl = "https://media-hls.doppiocdn.net/hls/model1/master.m3u8",
+                        setCookieInfo = "media_session=private; Domain=.doppiocdn.net; Path=/hls/model1; Secure; SameSite=None"
+                    )
+                )
+            )
+        )
+        assertTrue(json.contains("WebView-Test-UA"))
+        assertTrue(json.contains("source_url"))
+        val context = JSONObject(json).getJSONObject("request_context")
+        val cookie = context.getJSONArray("cookies").getJSONObject(0)
+        assertEquals(
+            "media_session=private; Domain=.doppiocdn.net; Path=/hls/model1; Secure; SameSite=None",
+            cookie.getString("set_cookie_info")
+        )
     }
 
     @Test

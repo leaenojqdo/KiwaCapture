@@ -20,6 +20,7 @@ import io.github.leaenojqdo.kiwacapture.engine.EngineBridgeStatus
 import io.github.leaenojqdo.kiwacapture.engine.EngineFactory
 import io.github.leaenojqdo.kiwacapture.engine.EngineInitConfig
 import io.github.leaenojqdo.kiwacapture.engine.EngineJsonCodec
+import io.github.leaenojqdo.kiwacapture.engine.StripchatBrowserRequestContext
 import io.github.leaenojqdo.kiwacapture.engine.EngineUnavailableException
 import io.github.leaenojqdo.kiwacapture.engine.GomobileEngineFactory
 import io.github.leaenojqdo.kiwacapture.notifications.RecordingNotificationManager
@@ -521,7 +522,8 @@ class EngineCoordinator(
         username: String,
         playlistUrl: String,
         resourceUrls: List<String>,
-        pageTitle: String = ""
+        pageTitle: String = "",
+        requestContext: StripchatBrowserRequestContext? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         engineMutex.withLock {
             val engine = activeEngine
@@ -540,7 +542,8 @@ class EngineCoordinator(
                 username = username,
                 playlistUrl = playlistUrl,
                 resourceUrls = resourceUrls,
-                pageTitle = pageTitle
+                pageTitle = pageTitle,
+                requestContext = requestContext
             )
             runCatching {
                 engine.submitBrowserRecoveryJson(payloadJson)

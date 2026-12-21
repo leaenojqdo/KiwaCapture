@@ -63,6 +63,7 @@ import io.github.leaenojqdo.kiwacapture.domain.model.ChannelConfig
 import io.github.leaenojqdo.kiwacapture.domain.model.ChannelRuntimeState
 import io.github.leaenojqdo.kiwacapture.domain.model.ChannelVisualStatus
 import io.github.leaenojqdo.kiwacapture.domain.model.SupportedSite
+import io.github.leaenojqdo.kiwacapture.engine.StripchatBrowserRequestContext
 import io.github.leaenojqdo.kiwacapture.ui.KiwaUiState
 import io.github.leaenojqdo.kiwacapture.ui.components.GlassPanel
 import io.github.leaenojqdo.kiwacapture.ui.components.StatusPill
@@ -75,7 +76,7 @@ fun ChannelsScreen(
     onUpdateChannel: (ChannelConfig, Int, Int, Int, Int, (String?) -> Unit) -> Unit,
     onToggleEnabled: (String, Boolean) -> Unit,
     onRemoveChannel: (String) -> Unit,
-    onRecoverStripchat: (String, String, String, List<String>, String, (Result<Unit>) -> Unit) -> Unit = { _, _, _, _, _, cb ->
+    onRecoverStripchat: (String, String, String, List<String>, String, StripchatBrowserRequestContext, (Result<Unit>) -> Unit) -> Unit = { _, _, _, _, _, _, cb ->
         cb(Result.failure(UnsupportedOperationException("Recuperación no configurada.")))
     },
     modifier: Modifier = Modifier
@@ -248,8 +249,8 @@ fun ChannelsScreen(
             stripchatDomain = uiState.settings.stripchatDomain,
             stripchatUserAgent = uiState.settings.stripchatUserAgent,
             onDismiss = { recoveringChannel = null },
-            onSubmitRecovery = { playlistUrl, resources, title, onResult ->
-                onRecoverStripchat(target.id, target.username, playlistUrl, resources, title, onResult)
+            onSubmitRecovery = { playlistUrl, resources, title, requestContext, onResult ->
+                onRecoverStripchat(target.id, target.username, playlistUrl, resources, title, requestContext, onResult)
             }
         )
     }
