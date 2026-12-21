@@ -19,20 +19,49 @@ type mp4RawBox struct {
 // data must NOT include a parent box header - it's the raw child content.
 func parseMP4Boxes(data []byte) ([]mp4RawBox, error) {
 	var boxes []mp4RawBox
-	pos := 0
-	for pos+8 <= len(data) {
-		size := int(binary.BigEndian.Uint32(data[pos:]))
-		if size < 8 {
-			return nil, fmt.Errorf("invalid box size %d at offset %d", size, pos)
+	for pos := 0; pos < len(data); {
+		if len(data)-pos < 8 {
+			return nil, fmt.Errorf("incomplete MP4 box header at offset %d: %d trailing bytes", pos, len(data)-pos)
 		}
-		if pos+size > len(data) {
-			return nil, fmt.Errorf("box extends past data: size=%d pos=%d len=%d", size, pos, len(data))
+		size32 := binary.BigEndian.Uint32(data[pos : pos+4])
+		typ := string(data[pos+4 : pos+8])
+		headerSize := 8
+		var boxSize uint64
+		switch size32 {
+		case 0:
+			// ISO BMFF size==0 means this box extends to the end of its parent.
+			boxSize = uint64(len(data) - pos)
+		case 1:
+			if len(data)-pos < 16 {
+				return nil, fmt.Errorf("incomplete extended MP4 box header at offset %d", pos)
+			}
+			headerSize = 16
+			boxSize = binary.BigEndian.Uint64(data[pos+8 : pos+16])
+		default:
+			boxSize = uint64(size32)
 		}
-		boxes = append(boxes, mp4RawBox{
-			typ:  string(data[pos+4 : pos+8]),
-			data: data[pos : pos+size],
-		})
-		pos += size
+		if boxSize < uint64(headerSize) {
+			return nil, fmt.Errorf("invalid box %q size %d at offset %d", typ, boxSize, pos)
+		}
+		if boxSize > uint64(len(data)-pos) {
+			return nil, fmt.Errorf("box %q extends past data: size=%d pos=%d len=%d", typ, boxSize, pos, len(data))
+		}
+		if boxSize > uint64(^uint32(0)) {
+			return nil, fmt.Errorf("box %q is too large to represent in memory: %d bytes", typ, boxSize)
+		}
+		end := pos + int(boxSize)
+		raw := data[pos:end]
+		// Normalize extended-size and size-to-end headers to the 8-byte form
+		// used by the existing box editors. Payload bytes remain unchanged.
+		if headerSize != 8 || size32 == 0 {
+			normalized := make([]byte, 8+len(raw)-headerSize)
+			binary.BigEndian.PutUint32(normalized[:4], uint32(len(normalized)))
+			copy(normalized[4:8], typ)
+			copy(normalized[8:], raw[headerSize:])
+			raw = normalized
+		}
+		boxes = append(boxes, mp4RawBox{typ: typ, data: raw})
+		pos = end
 	}
 	return boxes, nil
 }
@@ -1154,6 +1183,39 @@ func buildMFRO(mfraSize uint32) []byte {
 }
 
 
+// validateTRUNBox checks the full-box header, sample count, and the byte
+// length implied by the optional per-sample fields in a Track Run box.
+func validateTRUNBox(box []byte) error {
+	if len(box) < 16 || string(box[4:8]) != "trun" {
+		return fmt.Errorf("truncated trun box")
+	}
+	version := box[8]
+	if version > 1 {
+		return fmt.Errorf("unsupported trun version %d", version)
+	}
+	flags := uint32(box[9])<<16 | uint32(box[10])<<8 | uint32(box[11])
+	sampleCount := uint64(binary.BigEndian.Uint32(box[12:16]))
+	if sampleCount == 0 {
+		return fmt.Errorf("trun has zero samples")
+	}
+	required := uint64(16)
+	if flags&0x000001 != 0 { required += 4 } // data_offset
+	if flags&0x000004 != 0 { required += 4 } // first_sample_flags
+	perSample := uint64(0)
+	if flags&0x000100 != 0 { perSample += 4 } // sample_duration
+	if flags&0x000200 != 0 { perSample += 4 } // sample_size
+	if flags&0x000400 != 0 { perSample += 4 } // sample_flags
+	if flags&0x000800 != 0 { perSample += 4 } // composition_time_offset
+	if perSample != 0 && sampleCount > (^uint64(0)-required)/perSample {
+		return fmt.Errorf("trun sample table size overflows")
+	}
+	required += sampleCount * perSample
+	if required > uint64(len(box)) {
+		return fmt.Errorf("trun sample table truncated: need %d bytes, have %d", required, len(box))
+	}
+	return nil
+}
+
 // ValidateFragmentedMP4MediaSegment checks that one downloaded CMAF media
 // segment contains structurally valid moof/traf timing and sample-run boxes,
 // plus non-empty media data. It deliberately does not claim to decode video.
@@ -1216,14 +1278,17 @@ func validateFragmentMoof(moofBox []byte) error {
 		for _, trackBox := range trackBoxes {
 			switch trackBox.typ {
 			case "tfhd":
-				hasTFHD = len(trackBox.data) >= 16
+				if len(trackBox.data) >= 16 {
+					trackID := binary.BigEndian.Uint32(trackBox.data[12:16])
+					hasTFHD = trackID != 0
+				}
 			case "tfdt":
 				if len(trackBox.data) >= 16 {
 					version := trackBox.data[8]
 					hasTFDT = version == 0 || (version == 1 && len(trackBox.data) >= 20)
 				}
 			case "trun":
-				hasTRUN = len(trackBox.data) >= 16
+				hasTRUN = validateTRUNBox(trackBox.data) == nil
 			}
 		}
 		if !hasTFHD || !hasTFDT || !hasTRUN {
