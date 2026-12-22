@@ -1,6 +1,8 @@
 package channel
 
 import (
+	"github.com/HeapOfChaos/goondvr/chaturbate"
+
 	"bytes"
 	"encoding/binary"
 	"errors"
