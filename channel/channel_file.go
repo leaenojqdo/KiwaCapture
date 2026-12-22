@@ -15,7 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/HeapOfChaos/goondvr/chaturbate"
 )
 
 // Pattern holds the date/time and sequence information for the filename pattern
@@ -284,7 +283,7 @@ func (ch *Channel) finalizeRecording(filename string) {
 	finalPath := filename
 	if ch.GlobalConfig.FinalizeMode == "none" {
 		if strings.HasSuffix(filename, ".mp4") {
-			if err := chaturbate.BuildSeekIndex(filename); err != nil {
+			if err := buildMP4SeekIndex(filename); err != nil {
 				log.Printf("WARN  seek index %s: %v", filename, err)
 			}
 		}

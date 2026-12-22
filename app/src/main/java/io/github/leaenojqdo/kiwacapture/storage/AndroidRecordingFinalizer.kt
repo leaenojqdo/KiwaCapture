@@ -1,6 +1,7 @@
 package io.github.leaenojqdo.kiwacapture.storage
 
 import android.content.Context
+import android.os.StatFs
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFprobeKit
 import com.arthenica.ffmpegkit.ReturnCode
@@ -23,6 +24,17 @@ internal object AndroidRecordingFinalizer {
         val displayName = outputNameFor(source.name)
         if (displayName == source.name) {
             return PreparedRecording(source, displayName, null)
+        }
+
+        if (!source.isFile || source.length() <= 0L) {
+            throw IllegalStateException("La grabación de origen está vacía o no existe.")
+        }
+        val requiredSpace = source.length() + MIN_FREE_SPACE_BYTES
+        val availableSpace = StatFs(context.cacheDir.absolutePath).availableBytes
+        if (availableSpace < requiredSpace) {
+            throw IllegalStateException(
+                "Espacio insuficiente para remuxear a MKV: se necesitan aproximadamente $requiredSpace bytes libres."
+            )
         }
 
         val temporary = File.createTempFile("kiwacapture-remux-", ".mkv", context.cacheDir)
@@ -114,4 +126,5 @@ internal object AndroidRecordingFinalizer {
     }
 
     private const val MAX_ERROR_CHARS = 3000
+    private const val MIN_FREE_SPACE_BYTES = 64L * 1024L * 1024L
 }
