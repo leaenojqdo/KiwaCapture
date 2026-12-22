@@ -165,7 +165,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Run Android Robolectric unit tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --refresh-dependencies
 
       - name: Configure Android release signing
         shell: bash
