@@ -285,7 +285,6 @@ class StagingFileExporter(
                             read == 0 -> {
                                 val single = digestIn.read()
                                 if (single < 0) break
-                                destDigest.update(single.toByte())
                                 verifiedBytes++
                             }
                             else -> verifiedBytes += read
