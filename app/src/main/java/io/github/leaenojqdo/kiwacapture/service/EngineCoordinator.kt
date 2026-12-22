@@ -391,16 +391,20 @@ class EngineCoordinator(
 
         try {
             val result = exporter.exportAndVerify(entry, target) { name, size, modAt ->
-                val engine = activeEngine
-                if (engine != null) {
-                    if (entry.isRecovery) {
-                        engine.deleteRecoveryFile(name, size, modAt)
+                // Serialize deletion with engine calls and shutdown. The Go handle must
+                // never be used concurrently with close() or another engine operation.
+                engineMutex.withLock {
+                    val engine = activeEngine
+                    if (engine != null) {
+                        if (entry.isRecovery) {
+                            engine.deleteRecoveryFile(name, size, modAt)
+                        } else {
+                            engine.deleteCompletedFile(name, size, modAt)
+                        }
                     } else {
-                        engine.deleteCompletedFile(name, size, modAt)
+                        // Fallback exact-metadata local delete when engine is stopped.
+                        deleteExactLocalFile(entry, name, size, modAt)
                     }
-                } else {
-                    // Fallback exact-metadata local delete when engine is stopped and user exports an existing file.
-                    deleteExactLocalFile(entry, name, size, modAt)
                 }
             }
 
