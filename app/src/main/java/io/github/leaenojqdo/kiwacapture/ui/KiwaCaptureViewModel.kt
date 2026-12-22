@@ -27,7 +27,8 @@ import kotlinx.coroutines.launch
 data class SecretsStatusUi(
     val hasChaturbateCookies: Boolean = false,
     val hasStripchatCookies: Boolean = false,
-    val hasStripchatPdKey: Boolean = false
+    val hasStripchatPdKey: Boolean = false,
+    val revision: Long = 0L
 ) {
     val hasCookies: Boolean get() = hasChaturbateCookies
 }
@@ -50,6 +51,7 @@ class KiwaCaptureViewModel(application: Application) : AndroidViewModel(applicat
     private val settingsRepo = app.settingsRepository
     private val secretStore = app.secretStore
 
+    private var secretsRevision = 0L
     private val _secretsStatus = MutableStateFlow(readSecretsStatus())
     private val _batteryUnrestricted = MutableStateFlow(
         BatteryOptimizationHelper.isIgnoringOptimizations(application)
@@ -88,7 +90,8 @@ class KiwaCaptureViewModel(application: Application) : AndroidViewModel(applicat
     private fun readSecretsStatus(): SecretsStatusUi = SecretsStatusUi(
         hasChaturbateCookies = secretStore.hasChaturbateCookies(),
         hasStripchatCookies = secretStore.hasStripchatCookies(),
-        hasStripchatPdKey = secretStore.hasStripchatPdKey()
+        hasStripchatPdKey = secretStore.hasStripchatPdKey(),
+        revision = secretsRevision
     )
 
     fun startService() {
@@ -287,13 +290,18 @@ class KiwaCaptureViewModel(application: Application) : AndroidViewModel(applicat
                 stripchatPdKey = stripchatPdKey.trim().ifBlank { current.stripchatPdKey }
             )
         )
+        secretsRevision++
         _secretsStatus.value = readSecretsStatus()
         _snackbarMessage.value = "Credenciales cifradas por servicio guardadas con Android Keystore."
     }
 
+    /** Returns the encrypted Stripchat profile in memory only for seeding the isolated recovery WebView. */
+    fun stripchatCookiesForRecovery(): String = secretStore.loadSecrets().stripchatCookies
+
     fun clearSecrets() {
         secretStore.clearSecrets()
-        _secretsStatus.value = SecretsStatusUi()
+        secretsRevision++
+        _secretsStatus.value = SecretsStatusUi(revision = secretsRevision)
         _snackbarMessage.value = "Credenciales cifradas eliminadas."
     }
 

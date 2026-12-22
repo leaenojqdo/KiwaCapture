@@ -81,6 +81,7 @@ enum class KiwaDestination(
 @Composable
 fun KiwaCaptureRoot(viewModel: KiwaCaptureViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val stripchatCookies = remember(uiState.secretsStatus.revision) { viewModel.stripchatCookiesForRecovery() }
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val navController = rememberNavController()
@@ -210,6 +211,7 @@ fun KiwaCaptureRoot(viewModel: KiwaCaptureViewModel) {
                                         onUpdateChannel = viewModel::updateChannel,
                                         onToggleEnabled = viewModel::setChannelEnabled,
                                         onRemoveChannel = viewModel::removeChannel,
+                                        stripchatCookies = stripchatCookies,
                                         onRecoverStripchat = viewModel::submitStripchatRecovery
                                     )
                                 }

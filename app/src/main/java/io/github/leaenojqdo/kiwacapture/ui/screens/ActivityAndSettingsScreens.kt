@@ -471,11 +471,16 @@ fun SettingsScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("chaturbate_cookies_input")
                 )
+                Text(
+                    "Pega la cabecera Cookie de Stripchat (solo pares nombre=valor). Se aplicará únicamente al dominio stripchat.com en el WebView de recuperación.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary
+                )
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = scCookiesInput,
                     onValueChange = { scCookiesInput = it },
-                    label = { Text("Cookies Stripchat (dejar vacío para conservar)") },
+                    label = { Text("Cookies Stripchat (nombre=valor; ...)") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("stripchat_cookies_input")

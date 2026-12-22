@@ -76,6 +76,7 @@ fun ChannelsScreen(
     onUpdateChannel: (ChannelConfig, Int, Int, Int, Int, (String?) -> Unit) -> Unit,
     onToggleEnabled: (String, Boolean) -> Unit,
     onRemoveChannel: (String) -> Unit,
+    stripchatCookies: String = "",
     onRecoverStripchat: (String, String, String, List<String>, String, StripchatBrowserRequestContext, (Result<Unit>) -> Unit) -> Unit = { _, _, _, _, _, _, cb ->
         cb(Result.failure(UnsupportedOperationException("Recuperación no configurada.")))
     },
@@ -248,6 +249,7 @@ fun ChannelsScreen(
             channel = target,
             stripchatDomain = uiState.settings.stripchatDomain,
             stripchatUserAgent = uiState.settings.stripchatUserAgent,
+            stripchatCookies = stripchatCookies,
             onDismiss = { recoveringChannel = null },
             onSubmitRecovery = { playlistUrl, resources, title, requestContext, onResult ->
                 onRecoverStripchat(target.id, target.username, playlistUrl, resources, title, requestContext, onResult)

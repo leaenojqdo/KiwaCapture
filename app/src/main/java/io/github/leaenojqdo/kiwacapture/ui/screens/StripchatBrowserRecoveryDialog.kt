@@ -57,12 +57,16 @@ import io.github.leaenojqdo.kiwacapture.engine.StripchatBrowserCookieSnapshot
 import io.github.leaenojqdo.kiwacapture.engine.StripchatBrowserRequestContext
 import io.github.leaenojqdo.kiwacapture.engine.StripchatRecoveryAnalyzer
 import io.github.leaenojqdo.kiwacapture.engine.StripchatRecoveryCollector
+import io.github.leaenojqdo.kiwacapture.engine.StripchatCookieHeader
 import io.github.leaenojqdo.kiwacapture.ui.theme.LocalAeroPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class RecoveryInspectionPhase {
     WAITING_PAGE,
@@ -105,7 +109,8 @@ fun canSubmitStripchatRecovery(
  * - Never installs a process-global `ServiceWorkerClient` (Chaturbate stays untouched).
  * - Combines passive `shouldInterceptRequest` observation with read-only periodic
  *   `evaluateJavascript` inspection of `performance.getEntriesByType('resource')` and `<video>`.
- * - Does not share cookies with Firefox or invent fields unsupported by the AAR contract.
+ * - Does not read Firefox/Fennec profiles; only optional user-supplied Stripchat cookies are seeded on Stripchat.
+ * - Does not import Cloudflare challenge cookies or forward Stripchat cookies to CDN hosts.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -113,6 +118,7 @@ fun StripchatBrowserRecoveryDialog(
     channel: ChannelConfig,
     stripchatDomain: String,
     stripchatUserAgent: String,
+    stripchatCookies: String = "",
     onDismiss: () -> Unit,
     onSubmitRecovery: (
         playlistUrl: String,
@@ -134,6 +140,7 @@ fun StripchatBrowserRecoveryDialog(
     var submitState by remember(channel.id) { mutableStateOf<RecoverySubmitState>(RecoverySubmitState.Idle) }
     var pageLoaded by remember(channel.id) { mutableStateOf(false) }
     var requestContextStatus by remember(channel.id) { mutableStateOf<String?>(null) }
+    var cookieInstallStatus by remember(channel.id) { mutableStateOf<String?>(null) }
     var observedMediaReferer by remember(channel.id) { mutableStateOf<String?>(null) }
     var observedMediaOrigin by remember(channel.id) { mutableStateOf<String?>(null) }
     var observedMediaUserAgent by remember(channel.id) { mutableStateOf<String?>(null) }
@@ -249,8 +256,12 @@ fun StripchatBrowserRecoveryDialog(
                     runJsInspection(view, markInspecting = true)
                 }
             }
-            loadUrl(targetUrl)
         }
+    }
+
+    LaunchedEffect(webView, targetUrl, stripchatCookies) {
+        cookieInstallStatus = installImportedStripchatCookies(targetUrl, stripchatCookies)
+        if (!isDisposed.get()) webView.loadUrl(targetUrl)
     }
 
     LaunchedEffect(webView, pageLoaded) {
@@ -343,11 +354,14 @@ fun StripchatBrowserRecoveryDialog(
                     cookieInfoSupported = cookieInfoSupported,
                     cookies = cookieSnapshots
                 )
-                requestContextStatus = if (cookieInfoSupported) {
-                    "Contexto WebView: ${cookieSnapshots.size} cookies con alcance; valores ocultos. " +
-                        if (observedMediaReferer != null) "Referer observado." else "Referer de página (fallback)."
-                } else {
-                    "WebView no ofrece atributos de cookies; se enviará sin cookies multimedia."
+                requestContextStatus = buildString {
+                    cookieInstallStatus?.let { append(it).append(' ') }
+                    if (cookieInfoSupported) {
+                        append("Contexto WebView: ${cookieSnapshots.size} cookies con alcance; valores ocultos. ")
+                        append(if (observedMediaReferer != null) "Referer observado." else "Referer de página (fallback).")
+                    } else {
+                        append("WebView no ofrece atributos de cookies; el contexto multimedia se enviará sin cookies.")
+                    }
                 }
                 onSubmitRecovery(submittedUrl, payloadResources, title, requestContext) { result ->
                     if (isDisposed.get()) return@onSubmitRecovery
@@ -616,6 +630,51 @@ private fun RecoveryDiagnosticsPanel(
 }
 
 private const val MAX_COOKIE_SNAPSHOTS = 128
+
+private suspend fun installImportedStripchatCookies(
+    pageUrl: String,
+    cookieHeader: String
+): String {
+    val cookies = StripchatCookieHeader.parse(cookieHeader)
+    if (cookieHeader.isBlank()) {
+        return "No hay cookies importadas; puedes iniciar sesión directamente en esta ventana."
+    }
+    if (cookies.isEmpty()) {
+        return "No hay cookies de sesión compatibles o el formato no se reconoce; cookies de desafío anti-bot excluidas. Usa nombre=valor; nombre2=valor2."
+    }
+
+    val manager = CookieManager.getInstance()
+    manager.setAcceptCookie(true)
+    val accepted = suspendCancellableCoroutine<Int> { continuation ->
+        val remaining = AtomicInteger(cookies.size)
+        val acceptedCount = AtomicInteger(0)
+
+        fun finishOne(success: Boolean) {
+            if (success) acceptedCount.incrementAndGet()
+            if (remaining.decrementAndGet() == 0 && continuation.isActive) {
+                continuation.resume(acceptedCount.get())
+            }
+        }
+
+        cookies.forEach { cookie ->
+            val attributes = buildString {
+                if (!cookie.name.startsWith("__Host-", ignoreCase = true)) {
+                    append("Domain=stripchat.com; ")
+                }
+                append("Path=/; Secure; SameSite=Lax")
+            }
+            runCatching {
+                manager.setCookie(pageUrl, "${cookie.name}=${cookie.value}; $attributes") { success ->
+                    finishOne(success)
+                }
+            }.onFailure {
+                finishOne(false)
+            }
+        }
+    }
+    manager.flush()
+    return "Cookies importadas al dominio Stripchat: $accepted/${cookies.size} aceptadas; valores ocultos. Esto no confirma que sigan vigentes."
+}
 
 private fun headerValue(headers: Map<String, String>, name: String): String? =
     headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }

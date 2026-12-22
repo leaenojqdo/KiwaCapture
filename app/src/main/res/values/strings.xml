@@ -87,7 +87,7 @@
     <string name="profile_stripchat_title">Perfil Stripchat</string>
     <string name="profile_isolation_note">Las cookies y el User-Agent de cada sitio se mantienen estrictamente separados y nunca se envían a CDNs ni al otro servicio.</string>
     <string name="stripchat_recovery_title">Recuperación Stripchat · %1$s</string>
-    <string name="stripchat_recovery_firefox_notice">WebView aislado: no comparte cookies con Firefox y el contrato actual del AAR no envía cookies ni cabeceras del WebView al motor.</string>
+    <string name="stripchat_recovery_firefox_notice">Este WebView no comparte automáticamente la sesión de Fennec. Las cookies guardadas se aplican solo al dominio Stripchat; si no inicia sesión, puedes hacerlo aquí. No se copian cookies de Stripchat a las CDNs ni cookies de desafío anti-bot.</string>
     <string name="stripchat_recovery_send">Enviar al motor</string>
     <string name="stripchat_recovery_sending">Enviando…</string>
     <string name="stripchat_recovery_sent">Enviada</string>
