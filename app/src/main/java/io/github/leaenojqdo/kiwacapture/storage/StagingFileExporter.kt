@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import io.github.leaenojqdo.kiwacapture.domain.model.StagedFileEntry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -95,7 +96,7 @@ class StagingFileExporter(
     suspend fun exportAndVerify(
         entry: StagedFileEntry,
         target: ExportTarget,
-        onVerifiedDeleteSource: (name: String, expectedSize: Long, expectedModifiedAt: Long) -> Unit
+        onVerifiedDeleteSource: suspend (name: String, expectedSize: Long, expectedModifiedAt: Long) -> Unit
     ): Result<ExportOutcome> = withContext(Dispatchers.IO) {
         runCatching {
             val sourceFile = staging.resolveSafeFile(entry)
@@ -125,6 +126,8 @@ class StagingFileExporter(
             } finally {
                 prepared.temporaryFile?.delete()
             }
+        }.onFailure { error ->
+            if (error is CancellationException) throw error
         }
     }
 
