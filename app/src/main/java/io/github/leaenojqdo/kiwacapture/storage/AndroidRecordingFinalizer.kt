@@ -51,9 +51,8 @@ internal object AndroidRecordingFinalizer {
         return when (extension) {
             "mkv" -> sourceName
             "mp4", "ts" -> sourceName.substringBeforeLast('.') + ".mkv"
-            else -> throw IllegalArgumentException(
-                "Formato de grabación no compatible para conversión MKV: $sourceName"
-            )
+            // Keep non-recording/recovery sidecar files untouched.
+            else -> sourceName
         }
     }
 
@@ -81,6 +80,8 @@ internal object AndroidRecordingFinalizer {
         val probe = FFprobeKit.executeWithArguments(
             arrayOf(
                 "-v", "error",
+                "-show_format",
+                "-show_streams",
                 "-show_entries", "format=duration:stream=codec_type",
                 "-of", "json",
                 file.absolutePath

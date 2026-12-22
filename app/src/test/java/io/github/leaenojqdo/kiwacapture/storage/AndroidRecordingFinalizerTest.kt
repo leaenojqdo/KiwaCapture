@@ -36,8 +36,8 @@ class AndroidRecordingFinalizerTest {
         )
     }
 
-    @Test(expected = IllegalArgumentException::class)
-    fun `unknown containers are rejected instead of renamed`() {
-        AndroidRecordingFinalizer.outputNameFor("recording.bin")
+    @Test
+    fun `non recording sidecars keep their original names`() {
+        assertEquals("recording.bin", AndroidRecordingFinalizer.outputNameFor("recording.bin"))
     }
 }
