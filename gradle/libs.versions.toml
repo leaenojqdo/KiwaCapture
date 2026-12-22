@@ -46,7 +46,7 @@ junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-test-core = { group = "androidx.test", name = "core", version.ref = "androidxTestCore" }
 androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxTestExtJunit" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
-ffmpeg-kit-min = { group = "dev.ffmpegkit-maintained", name = "ffmpeg-kit-min", version.ref = "ffmpegKit" }
+ffmpeg-kit-min = { group = "dev.ffmpegkit-maintained", name = "ffmpeg", version.ref = "ffmpegKit" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
