@@ -14,7 +14,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
 )
 
 // Pattern holds the date/time and sequence information for the filename pattern

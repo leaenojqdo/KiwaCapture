@@ -94,7 +94,7 @@ internal object AndroidRecordingFinalizer {
                 "-v", "error",
                 "-show_format",
                 "-show_streams",
-                "-show_entries", "format=duration:stream=codec_type",
+                "-show_entries", "format=duration,format_name:stream=codec_type",
                 "-of", "json",
                 file.absolutePath
             )
@@ -108,9 +108,12 @@ internal object AndroidRecordingFinalizer {
         val metadata = runCatching { JSONObject(probe.output.orEmpty()) }.getOrElse {
             throw IllegalStateException("FFprobe devolvió metadatos ilegibles para el MKV.", it)
         }
-        val duration = metadata.optJSONObject("format")
-            ?.optString("duration")
-            ?.toDoubleOrNull()
+        val format = metadata.optJSONObject("format")
+            ?: throw IllegalStateException("FFprobe no devolvió información del contenedor.")
+        if (!format.optString("format_name").contains("matroska")) {
+            throw IllegalStateException("El archivo generado no fue reconocido como contenedor Matroska.")
+        }
+        val duration = format.optString("duration").toDoubleOrNull()
         if (duration == null || !duration.isFinite() || duration <= 0.0) {
             throw IllegalStateException("El MKV generado no tiene una duración válida (mayor que 0).")
         }
