@@ -409,7 +409,7 @@ class EngineCoordinator(
                     recordingHistoryRepository.upsert(
                         RecordingRecordEntity(
                             recordKey = recordKey,
-                            fileName = entry.name,
+                            fileName = outcome.fileName,
                             channelId = null,
                             site = null,
                             username = parsedUsername,
@@ -426,7 +426,11 @@ class EngineCoordinator(
                     appendLog(
                         null,
                         LogSeverity.INFO,
-                        "Exportación verificada (SHA-256 ok): ${entry.name} → ${outcome.destinationLabel}"
+                        if (outcome.fileName != entry.name) {
+                            "Remux MKV + exportación verificada (SHA-256 ok): ${entry.name} → ${outcome.fileName}"
+                        } else {
+                            "Exportación verificada (SHA-256 ok): ${entry.name} → ${outcome.destinationLabel}"
+                        }
                     )
                     refreshLocalStagingFiles()
                     Result.success(Unit)

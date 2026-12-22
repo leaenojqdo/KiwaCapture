@@ -158,6 +158,8 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.coil.compose)
+    // Minimal LGPL FFmpeg build: remux MP4/TS recordings to Matroska without re-encoding.
+    implementation(libs.ffmpeg.kit.min)
 
     testImplementation(libs.junit)
     testImplementation(libs.androidx.test.core)

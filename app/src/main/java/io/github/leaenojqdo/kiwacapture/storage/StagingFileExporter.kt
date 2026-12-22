@@ -76,6 +76,7 @@ sealed interface ExportTarget {
 }
 
 data class ExportOutcome(
+    val fileName: String,
     val destinationUri: Uri,
     val destinationLabel: String,
     val bytesCopied: Long,
@@ -108,15 +109,22 @@ class StagingFileExporter(
                 )
             }
 
-            val mimeType = guessMimeType(entry.name)
-            val outcome = when (target) {
-                ExportTarget.DefaultMediaStore -> copyToMediaStore(sourceFile, entry.name, mimeType)
-                is ExportTarget.SafTree -> copyToSafTree(sourceFile, target, entry.name, mimeType)
-            }
+            // Always publish ordinary recordings as MKV. The original staging file is
+            // untouched until the converted output has been copied and SHA-256 verified.
+            val prepared = AndroidRecordingFinalizer.prepare(context, sourceFile)
+            try {
+                val mimeType = guessMimeType(prepared.displayName)
+                val outcome = when (target) {
+                    ExportTarget.DefaultMediaStore -> copyToMediaStore(prepared.file, prepared.displayName, mimeType)
+                    is ExportTarget.SafTree -> copyToSafTree(prepared.file, target, prepared.displayName, mimeType)
+                }
 
-            // Delete source ONLY after size and SHA-256 read-back verification succeeded.
-            onVerifiedDeleteSource(entry.name, entry.sizeBytes, entry.modifiedAtNanos)
-            outcome
+                // Delete the original Go-engine file only after export verification succeeds.
+                onVerifiedDeleteSource(entry.name, entry.sizeBytes, entry.modifiedAtNanos)
+                outcome
+            } finally {
+                prepared.temporaryFile?.delete()
+            }
         }
     }
 
@@ -148,6 +156,7 @@ class StagingFileExporter(
             }
             resolver.update(uri, commitValues, null, null)
             return ExportOutcome(
+                fileName = displayName,
                 destinationUri = uri,
                 destinationLabel = "$DEFAULT_RELATIVE_PATH/$displayName",
                 bytesCopied = verification.bytesCopied,
@@ -186,6 +195,7 @@ class StagingFileExporter(
                 }
             )
             return ExportOutcome(
+                fileName = displayName,
                 destinationUri = createdUri,
                 destinationLabel = "${target.displayLabel}/$displayName",
                 bytesCopied = verification.bytesCopied,
