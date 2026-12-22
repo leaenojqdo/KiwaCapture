@@ -239,6 +239,9 @@ class StagingFileExporter(
             openInForVerify: () -> InputStream
         ): VerificationResult {
             val initialSize = source.length()
+            if (initialSize <= 0L) {
+                throw IllegalStateException("El archivo de origen está vacío; no se exportará como grabación válida.")
+            }
             val initialModifiedAt = source.lastModified()
             val sourceDigest = MessageDigest.getInstance("SHA-256")
             var copied = 0L
@@ -302,7 +305,7 @@ class StagingFileExporter(
                 throw IllegalStateException("La verificación SHA-256 falló; se conserva el archivo de origen.")
             }
 
-            return VerificationResult(bytesCopied = verifiedBytes, sha256Hex = dstHex)
+            return VerificationResult(bytesCopied = copied, sha256Hex = dstHex)
         }
 
         private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
