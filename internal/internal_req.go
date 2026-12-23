@@ -526,21 +526,26 @@ func (h *Req) resolveCookies(target *url.URL, cfg *entity.Config) string {
 }
 
 func mergeCookieHeaders(legacy, browser string) string {
-	entries := parseCookieEntries(legacy)
-	indices := make(map[string]int, len(entries))
-	for i, entry := range entries {
-		if _, exists := indices[entry.name]; !exists {
-			indices[entry.name] = i
+	browserEntries := parseCookieEntries(browser)
+	if len(browserEntries) == 0 {
+		return serializeCookieEntries(parseCookieEntries(legacy))
+	}
+
+	// A cookie name is not a unique identity: RFC 6265 permits same-name
+	// cookies at different paths. Preserve every scoped WebView pair and only
+	// suppress legacy pairs with names supplied by the browser snapshot.
+	browserNames := make(map[string]struct{}, len(browserEntries))
+	for _, entry := range browserEntries {
+		browserNames[entry.name] = struct{}{}
+	}
+
+	entries := make([]cookieEntry, 0, len(parseCookieEntries(legacy))+len(browserEntries))
+	for _, entry := range parseCookieEntries(legacy) {
+		if _, replaced := browserNames[entry.name]; !replaced {
+			entries = append(entries, entry)
 		}
 	}
-	for _, entry := range parseCookieEntries(browser) {
-		if index, exists := indices[entry.name]; exists {
-			entries[index].value = entry.value
-			continue
-		}
-		indices[entry.name] = len(entries)
-		entries = append(entries, entry)
-	}
+	entries = append(entries, browserEntries...)
 	return serializeCookieEntries(entries)
 }
 
