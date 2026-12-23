@@ -125,10 +125,13 @@ class KiwaCaptureViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private suspend fun updateAccountSessions(): Result<Unit> {
+        val channelUsernames = channelRepo.getAll()
+            .groupBy { it.site.wireName }
+            .mapValues { (_, channels) -> channels.map { it.username } }
         val snapshot = runCatching {
             withContext(Dispatchers.IO) {
                 accountSessions.flush()
-                accountSessions.snapshotForGo()
+                accountSessions.snapshotForGo(channelUsernames)
             }
         }.getOrElse { return Result.failure(it) }
         val sessions = snapshot.bySite.takeIf { snapshot.supported }.orEmpty()
@@ -191,6 +194,7 @@ class KiwaCaptureViewModel(application: Application) : AndroidViewModel(applicat
             )
             coordinator.addChannel(config).fold(
                 onSuccess = {
+                    if (accountSessions.cookieInfoSupported()) updateAccountSessions()
                     _snackbarMessage.value = "Canal añadido: ${config.id}"
                     onResult(null)
                 },
@@ -216,6 +220,7 @@ class KiwaCaptureViewModel(application: Application) : AndroidViewModel(applicat
             )
             coordinator.updateChannel(updated).fold(
                 onSuccess = {
+                    if (accountSessions.cookieInfoSupported()) updateAccountSessions()
                     _snackbarMessage.value = "Canal actualizado: ${updated.id}"
                     onResult(null)
                 },
