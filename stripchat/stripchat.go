@@ -419,7 +419,7 @@ func (s *Stripchat) FetchStream(ctx context.Context, req *internal.Req, username
 		return browserInfo, browserErr
 	}
 	if cfg.Debug {
-		fmt.Printf("[DEBUG] stripchat browser fallback failed for %s: %v\n", username, browserErr)
+		fmt.Printf("[DEBUG] stripchat browser fallback failed for %s (error type %T)\n", username, browserErr)
 	}
 	return nil, fmt.Errorf("Stripchat channel-info request failed: %w", err)
 }
@@ -593,7 +593,7 @@ func fetchStreamFromBrowserResources(ctx context.Context, username string, req *
 	if body, err := internal.BrowserFetch(ctx, pageURL); err == nil {
 		populateBrowserMetadata(info, body)
 	} else if cfg.Debug {
-		fmt.Printf("[DEBUG] stripchat browser metadata fetch failed for %s: %v\n", username, err)
+		fmt.Printf("[DEBUG] stripchat browser metadata fetch failed for %s (error type %T)\n", username, err)
 	}
 
 	playlistURL := selectBrowserPlaylistURL(resourceURLs)
@@ -613,7 +613,7 @@ func fetchStreamFromBrowserResources(ctx context.Context, username string, req *
 			info.MouflonPDKey = "derived"
 		}
 	} else if cfg.Debug {
-		fmt.Printf("[DEBUG] stripchat browser playlist prefetch failed for %s: %v\n", username, err)
+		fmt.Printf("[DEBUG] stripchat browser playlist prefetch failed for %s (error type %T)\n", username, err)
 	}
 
 	return info, nil
