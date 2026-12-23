@@ -46,10 +46,11 @@ class BrowserSessionCodecTest {
         assertEquals(
             listOf(
                 "https://stripchat.com/",
-                "https://stripchat.com/api/front/v2/models/username/Model_One/cam"
+                "https://stripchat.com/api/front/v2/models/Model_One/cam"
             ),
             stripchat
         )
+        assertFalse(stripchat.any { it.contains("/models/username/") })
 
         val chaturbate = AccountPlatform.CHATURBATE.cookieTargets(listOf("Model_One"))
         assertEquals(
