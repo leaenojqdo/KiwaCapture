@@ -44,6 +44,11 @@ fun AccountPlatform.cookieTargets(usernames: List<String>): List<String> = build
         }
 }.distinct()
 
+internal fun deduplicateBrowserCookieSnapshots(
+    snapshots: List<BrowserSessionCookieSnapshot>
+): List<BrowserSessionCookieSnapshot> =
+    snapshots.distinctBy { it.sourceUrl to it.setCookieInfo }.take(128)
+
 data class BrowserCookieSnapshotResult(
     val supported: Boolean,
     val bySite: Map<String, List<BrowserSessionCookieSnapshot>>
@@ -74,11 +79,7 @@ class AccountSessionRepository {
                         .take(128)
                         .filter { it.length <= 4096 && !it.contains('\r') && !it.contains('\n') }
                         .map { BrowserSessionCookieSnapshot(target, it) }
-                }.distinctBy { snapshot ->
-                    // The source path is part of cookie scope when Path is absent;
-                    // deduplicating by host alone can widen a default-path cookie.
-                    snapshot.sourceUrl to snapshot.setCookieInfo
-                }.take(128)
+                }.let(::deduplicateBrowserCookieSnapshots)
             }.getOrDefault(emptyList())
         }
         return BrowserCookieSnapshotResult(true, snapshots)
