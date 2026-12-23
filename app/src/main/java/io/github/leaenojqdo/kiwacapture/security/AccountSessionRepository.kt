@@ -75,8 +75,9 @@ class AccountSessionRepository {
                         .filter { it.length <= 4096 && !it.contains('\r') && !it.contains('\n') }
                         .map { BrowserSessionCookieSnapshot(target, it) }
                 }.distinctBy { snapshot ->
-                    val host = runCatching { android.net.Uri.parse(snapshot.sourceUrl).host?.lowercase() }.getOrNull()
-                    host to snapshot.setCookieInfo
+                    // The source path is part of cookie scope when Path is absent;
+                    // deduplicating by host alone can widen a default-path cookie.
+                    snapshot.sourceUrl to snapshot.setCookieInfo
                 }.take(128)
             }.getOrDefault(emptyList())
         }
