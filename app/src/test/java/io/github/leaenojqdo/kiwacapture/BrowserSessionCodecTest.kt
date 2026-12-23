@@ -5,6 +5,7 @@ import io.github.leaenojqdo.kiwacapture.engine.EngineInitConfig
 import io.github.leaenojqdo.kiwacapture.engine.EngineJsonCodec
 import io.github.leaenojqdo.kiwacapture.security.AccountPlatform
 import io.github.leaenojqdo.kiwacapture.security.cookieTargets
+import io.github.leaenojqdo.kiwacapture.security.deduplicateBrowserCookieSnapshots
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -60,6 +61,30 @@ class BrowserSessionCodecTest {
                 "https://chaturbate.com/api/biocontext/Model_One/"
             ),
             chaturbate
+        )
+    }
+
+    @Test
+    fun cookieSnapshotDeduplicationKeepsDistinctSourcePaths() {
+        val cookie = BrowserSessionCookieSnapshot(
+            "https://stripchat.com/",
+            "sid=opaque; Secure"
+        )
+        val snapshots = listOf(
+            cookie,
+            cookie.copy(sourceUrl = "https://stripchat.com/api/front/v2/models/demo/cam"),
+            cookie
+        )
+
+        val result = deduplicateBrowserCookieSnapshots(snapshots)
+
+        assertEquals(2, result.size)
+        assertEquals(
+            listOf(
+                "https://stripchat.com/",
+                "https://stripchat.com/api/front/v2/models/demo/cam"
+            ),
+            result.map { it.sourceUrl }
         )
     }
 
