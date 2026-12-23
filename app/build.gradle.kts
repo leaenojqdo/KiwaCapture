@@ -114,14 +114,17 @@ android {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
-        if (hasReleaseSigning) {
-            create("isolatedTest") {
-                initWith(getByName("release"))
-                applicationIdSuffix = ".isolatedtest"
-                versionNameSuffix = "-isolatedtest"
-                isMinifyEnabled = false
-                isShrinkResources = false
-                signingConfig = signingConfigs.getByName("release")
+        // Side-by-side device tests must never require or reuse the production
+        // release key. The isolated package is signed with the local debug key.
+        create("isolatedTest") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".isolatedtest"
+            versionNameSuffix = "-isolatedtest"
+            isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = signingConfigs.getByName("debugConfig")
+            ndk {
+                abiFilters += "arm64-v8a"
             }
         }
     }
