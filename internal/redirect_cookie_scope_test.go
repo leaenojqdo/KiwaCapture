@@ -117,3 +117,25 @@ func TestServiceRedirectDoesNotSendCookiesAfterHTTPSDowngrade(t *testing.T) {
 		t.Fatalf("cookie reached cleartext HTTP redirect: %q", downgradedCookie)
 	}
 }
+
+func TestDebugHeaderRedactionRemovesSessionSecrets(t *testing.T) {
+	headers := make(http.Header)
+	headers.Set("Cookie", "session=secret")
+	headers.Set("Set-Cookie", "session=secret; Secure")
+	headers.Set("Authorization", "Bearer secret")
+	headers.Set("X-Request-ID", "safe-id")
+
+	redacted := redactDebugHeaders(headers)
+	for _, name := range []string{"Cookie", "Set-Cookie", "Authorization"} {
+		if got := redacted.Get(name); got != "" {
+			t.Fatalf("%s was not redacted: %q", name, got)
+		}
+	}
+	if got := redacted.Get("X-Request-ID"); got != "safe-id" {
+		t.Fatalf("non-sensitive diagnostic header was removed: %q", got)
+	}
+	// Redaction must not mutate the original response header.
+	if got := headers.Get("Set-Cookie"); got == "" {
+		t.Fatal("source headers were unexpectedly modified")
+	}
+}
