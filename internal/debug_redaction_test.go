@@ -30,6 +30,18 @@ func captureParseFailureOutput(t *testing.T, fn func()) string {
 	return string(output)
 }
 
+func TestSanitizeDebugURLRemovesCredentialsAndQuery(t *testing.T) {
+	got := SanitizeDebugURL("https://user:pass@media.example/live.m3u8?pkey=secret&token=secret#fragment")
+	if strings.Contains(got, "user") || strings.Contains(got, "pass") ||
+		strings.Contains(got, "pkey") || strings.Contains(got, "token") ||
+		strings.Contains(got, "secret") || strings.Contains(got, "fragment") {
+		t.Fatalf("debug URL retained sensitive components: %q", got)
+	}
+	if got != "https://media.example/live.m3u8" {
+		t.Fatalf("unexpected sanitized URL: %q", got)
+	}
+}
+
 func TestDumpParseFailureNeverPrintsResponseBody(t *testing.T) {
 	const secret = "account-session-secret-marker"
 	output := captureParseFailureOutput(t, func() {
