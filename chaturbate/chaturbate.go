@@ -464,7 +464,7 @@ func fetchPlaylistWithClient(ctx context.Context, hlsSource string, resolution, 
 	}
 
 	if cfg.Debug {
-		fmt.Printf("[DEBUG] master playlist response for %s:\n%s\n", resolvedHLS, resp)
+		fmt.Printf("[DEBUG] master playlist response for %s (body omitted; %d bytes)\n", internal.SanitizeDebugURL(resolvedHLS), len(resp))
 	}
 
 	// Extract Stripchat's custom MOUFLON tag which carries the CDN pkey.
@@ -535,12 +535,8 @@ func ParsePlaylist(resp, hlsSource string, resolution, framerate int, debug ...b
 	if err != nil {
 		if debugEnabled(debug) {
 			fmt.Printf("[DEBUG] master playlist parse failed: %v\n", err)
-			fmt.Printf("[DEBUG]   HLS source URL: %s\n", hlsSource)
-			end := len(resp)
-			if end > 2000 {
-				end = 2000
-			}
-			fmt.Printf("[DEBUG]   Response (first 2000 chars):\n%s\n", resp[:end])
+			fmt.Printf("[DEBUG]   HLS source URL: %s\n", internal.SanitizeDebugURL(hlsSource))
+			fmt.Printf("[DEBUG]   Response body omitted (%d bytes)\n", len(resp))
 		}
 		return nil, fmt.Errorf("failed to decode m3u8 playlist: %w", err)
 	}
@@ -686,7 +682,7 @@ func PickPlaylist(masterPlaylist *m3u8.MasterPlaylist, baseURL string, resolutio
 		}
 		if debugEnabled(debug) {
 			if audioPlaylistURL != "" {
-				fmt.Printf("[DEBUG] LL-HLS audio rendition: %s\n", audioPlaylistURL)
+				fmt.Printf("[DEBUG] LL-HLS audio rendition: %s\n", internal.SanitizeDebugURL(audioPlaylistURL))
 			} else {
 				fmt.Printf("[DEBUG] LL-HLS stream has no separate audio rendition\n")
 			}
@@ -881,12 +877,8 @@ func (p *Playlist) watchVideoOnlySegments(ctx context.Context, handler WatchHand
 		if err != nil {
 			if p.Debug {
 				fmt.Printf("[DEBUG] variant playlist parse failed: %v\n", err)
-				fmt.Printf("[DEBUG]   Playlist URL: %s\n", p.PlaylistURL)
-				end := len(resp)
-				if end > 2000 {
-					end = 2000
-				}
-				fmt.Printf("[DEBUG]   Response (first 2000 chars):\n%s\n", resp[:end])
+				fmt.Printf("[DEBUG]   Playlist URL: %s\n", internal.SanitizeDebugURL(p.PlaylistURL))
+				fmt.Printf("[DEBUG]   Response body omitted (%d bytes)\n", len(resp))
 			}
 			if consecutiveErrors++; consecutiveErrors >= 5 {
 				return fmt.Errorf("decode from: %w", err)
@@ -920,7 +912,7 @@ func (p *Playlist) watchVideoOnlySegments(ctx context.Context, handler WatchHand
 				}
 			}
 			fmt.Printf("[DEBUG] playlist poll: mediaSeq=%d segments=%d lastSeq=%d url=%s\n",
-				playlist.SeqNo, count, lastSeq, p.PlaylistURL)
+				playlist.SeqNo, count, lastSeq, internal.SanitizeDebugURL(p.PlaylistURL))
 		}
 
 		for _, v := range playlist.Segments {
@@ -934,7 +926,7 @@ func (p *Playlist) watchVideoOnlySegments(ctx context.Context, handler WatchHand
 				seq = int(v.SeqId)
 			}
 			if p.Debug && lastSeq == -1 && lastSegURI == "" {
-				fmt.Printf("[DEBUG] first segment URI: %s (seq=%d)\n", v.URI, seq)
+				fmt.Printf("[DEBUG] first segment URI: %s (seq=%d)\n", internal.SanitizeDebugURL(v.URI), seq)
 			}
 			if seq != -1 {
 				if seq <= lastSeq {
@@ -973,13 +965,13 @@ func (p *Playlist) watchVideoOnlySegments(ctx context.Context, handler WatchHand
 			if err != nil {
 				if errors.Is(err, internal.ErrNotFound) {
 					if p.Debug {
-						fmt.Printf("[DEBUG] segment 404 (skipping): seq=%d %s\n", seq, resolveHLSURL(p.RootURL, v.URI))
+						fmt.Printf("[DEBUG] segment 404 (skipping): seq=%d %s\n", seq, internal.SanitizeDebugURL(resolveHLSURL(p.RootURL, v.URI)))
 					}
 					markSegmentProcessed(seq, v.URI)
 					continue // segment expired on CDN; move on to next
 				}
 				if p.Debug {
-					fmt.Printf("[DEBUG] segment error (breaking inner loop): seq=%d err=%v\n", seq, err)
+					fmt.Printf("[DEBUG] segment error (breaking inner loop): seq=%d err_type=%T\n", seq, err)
 				}
 				break
 			}
@@ -1316,7 +1308,7 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 			}
 			seq := internal.SegmentSeq(v.URI)
 			if p.Debug && lastVideoSeq == -1 && lastVideoURI == "" {
-				fmt.Printf("[DEBUG] muxed: first video segment URI: %s (seq=%d)\n", v.URI, seq)
+				fmt.Printf("[DEBUG] muxed: first video segment URI: %s (seq=%d)\n", internal.SanitizeDebugURL(v.URI), seq)
 			}
 			if seq != -1 {
 				if seq <= lastVideoSeq {
@@ -1344,7 +1336,7 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 			}
 			seq := internal.SegmentSeq(v.URI)
 			if p.Debug && lastAudioSeq == -1 && lastAudioURI == "" {
-				fmt.Printf("[DEBUG] muxed: first audio segment URI: %s (seq=%d)\n", v.URI, seq)
+				fmt.Printf("[DEBUG] muxed: first audio segment URI: %s (seq=%d)\n", internal.SanitizeDebugURL(v.URI), seq)
 			}
 			if seq != -1 {
 				if seq <= lastAudioSeq {
@@ -1424,7 +1416,7 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 						retry.DelayType(retry.FixedDelay),
 					)
 					if err != nil {
-						fmt.Printf("[WARN] audio seg download failed: %v\n", err)
+						fmt.Printf("[WARN] audio seg download failed (error type %T)\n", err)
 					} else {
 						if p.fetchHLSKeys {
 							segBytes, err = p.decryptHLSKeySegment(ctx, client, aseg.key, aseg.rootURL, aseg.sequence, segBytes, keyCache)
@@ -1488,7 +1480,7 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 				retry.DelayType(retry.FixedDelay),
 			)
 			if err != nil {
-				fmt.Printf("[WARN] video seg download failed: %v\n", err)
+				fmt.Printf("[WARN] video seg download failed (error type %T)\n", err)
 				continue
 			}
 			if p.fetchHLSKeys {
