@@ -662,18 +662,9 @@ func DumpParseFailure(label, body string, config ...*entity.Config) {
 	if !debug {
 		return
 	}
-	body = strings.TrimSpace(body)
-	end := len(body)
-	if end > 1200 {
-		end = 1200
-	}
-	fmt.Printf("[DEBUG] %s parse failure: body_len=%d\n", label, len(body))
-	if end > 0 {
-		fmt.Printf("[DEBUG] %s body preview:\n%s\n", label, body[:end])
-	}
-	if body == "" {
-		fmt.Printf("[DEBUG] %s body preview: <empty>\n", label)
-	}
+	// Parse failures can contain authenticated account data, tokens, or other
+	// session material. Diagnostics retain only the size, never response bytes.
+	fmt.Printf("[DEBUG] %s parse failure (response body omitted; body_len=%d bytes)\n", label, len(body))
 }
 
 func NormalizeCookieString(cookieStr string) string {
