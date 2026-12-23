@@ -126,6 +126,7 @@ class EngineCoordinator(
                 return@withContext Result.success(Unit)
             }
             _state.update { it.copy(lifecycle = EngineLifecycleState.STARTING, lastError = null) }
+            var candidateEngine: EngineBackend? = null
             try {
                 staging.ensureExists()
                 val settings = settingsRepository.current()
@@ -166,6 +167,7 @@ class EngineCoordinator(
                 )
 
                 val engine = engineFactory.create(EngineJsonCodec.encodeEngineConfig(initConfig))
+                candidateEngine = engine
                 if (browserSessionSnapshot?.supported == true && !engine.supportsBrowserSessions()) {
                     appendLog(
                         null,
@@ -195,6 +197,13 @@ class EngineCoordinator(
                 startPollingLoop()
                 Result.success(Unit)
             } catch (ex: EngineUnavailableException) {
+                pollJob?.cancel()
+                pollJob = null
+                val failedEngine = activeEngine ?: candidateEngine
+                activeEngine = null
+                candidateEngine = null
+                activeSecretsForRedaction = emptyList()
+                runCatching { failedEngine?.close() }
                 _state.update {
                     it.copy(
                         lifecycle = EngineLifecycleState.UNAVAILABLE,
@@ -204,7 +213,13 @@ class EngineCoordinator(
                 appendLog(null, LogSeverity.WARNING, ex.message ?: "KiwaCaptureEngine.aar no disponible.")
                 Result.failure(ex)
             } catch (ex: Throwable) {
+                pollJob?.cancel()
+                pollJob = null
+                val failedEngine = activeEngine ?: candidateEngine
                 activeEngine = null
+                candidateEngine = null
+                activeSecretsForRedaction = emptyList()
+                runCatching { failedEngine?.close() }
                 _state.update {
                     it.copy(
                         lifecycle = EngineLifecycleState.ERROR,
