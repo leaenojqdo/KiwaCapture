@@ -240,7 +240,10 @@ class KiwaCaptureViewModel(application: Application) : AndroidViewModel(applicat
     fun removeChannel(channelId: String) {
         viewModelScope.launch {
             coordinator.removeChannel(channelId).fold(
-                onSuccess = { _snackbarMessage.value = "Canal eliminado: $channelId" },
+                onSuccess = {
+                    if (accountSessions.cookieInfoSupported()) updateAccountSessions()
+                    _snackbarMessage.value = "Canal eliminado: $channelId"
+                },
                 onFailure = { _snackbarMessage.value = it.message ?: "Error eliminando canal" }
             )
         }
