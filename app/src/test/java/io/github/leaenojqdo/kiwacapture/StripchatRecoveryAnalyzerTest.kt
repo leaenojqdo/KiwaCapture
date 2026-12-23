@@ -190,6 +190,33 @@ class StripchatRecoveryAnalyzerTest {
     }
 
     @Test
+    fun `collector reserves recovery payload capacity for segments when HLS reload candidates exceed cap`() {
+        val collector = StripchatRecoveryCollector()
+        // LL-HLS updates make the same playlist appear as many distinct
+        // candidates. This mirrors the recovery dialog showing >64 playlists.
+        for (i in 1..232) {
+            collector.recordResource(
+                "https://media-hls.doppiocdn.media/b-hls-17/115716302/115716302_480p.m3u8?playlistType=lowLatency&pkey=secret&psch=v2&_HLS_msn=$i",
+                RecoveryResourceSource.INTERCEPT,
+                "fetch"
+            )
+        }
+        val matchingSegment =
+            "https://media-hls.doppiocdn.media/b-hls-17/115716302/115716302_480p_h264_628_token_1797835699_part0.mp4"
+        collector.recordResource(matchingSegment, RecoveryResourceSource.INTERCEPT, "video")
+
+        val snapshot = collector.snapshot()
+        assertTrue(snapshot.candidatePlaylistCount > StripchatRecoveryAnalyzer.MAX_OBSERVED_URLS)
+        assertNotNull(snapshot.bestCandidate)
+        assertEquals(snapshot.bestCandidate?.url, snapshot.observedResourceUrls.first())
+        assertTrue(
+            "matching media segment must survive the 64-URL cap",
+            matchingSegment in snapshot.observedResourceUrls
+        )
+        assertTrue(snapshot.observedResourceUrls.size <= StripchatRecoveryAnalyzer.MAX_OBSERVED_URLS)
+    }
+
+    @Test
     fun `canSubmitStripchatRecovery gates empty, sending, accepted, and failed states`() {
         val empty = RecoveryDiagnostics()
         assertFalse(canSubmitStripchatRecovery(empty, RecoverySubmitState.Idle))

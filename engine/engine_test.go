@@ -195,6 +195,22 @@ func TestEngineIsolatedServiceProfilesAndRecoveryBridge(t *testing.T) {
 	if e.config.EffectiveStripchatUserAgent() != "SC-Agent/2.0" {
 		t.Fatal("Stripchat UA missing")
 	}
+	sessionJSON := `{"stripchat":[{"source_url":"https://stripchat.com/","set_cookie_info":"sid=transient-test; Path=/; Secure; HttpOnly"}],"chaturbate":[]}`
+	if err := e.UpdateBrowserSessionCookiesJSON(sessionJSON); err != nil {
+		t.Fatalf("browser session update failed: %v", err)
+	}
+	if snapshots := e.config.BrowserSessions.Snapshot("stripchat"); len(snapshots) != 1 {
+		t.Fatal("browser session snapshot was not retained in memory")
+	}
+	if snapshots := e.config.BrowserSessions.Snapshot("chaturbate"); len(snapshots) != 0 {
+		t.Fatal("empty Chaturbate session update was not applied")
+	}
+	if err := e.UpdateBrowserSessionCookiesJSON(`{}`); err != nil {
+		t.Fatalf("clearing browser session snapshots failed: %v", err)
+	}
+	if snapshots := e.config.BrowserSessions.Snapshot("stripchat"); len(snapshots) != 0 {
+		t.Fatal("empty update did not clear stale Stripchat snapshots")
+	}
 
 	if err := e.AddChannel(`{"username":"scdemo","site":"stripchat","is_paused":true}`); err != nil {
 		t.Fatal(err)

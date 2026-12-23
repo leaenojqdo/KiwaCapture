@@ -37,6 +37,10 @@ interface EngineBackend : Closeable {
             "Este KiwaCaptureEngine.aar no incluye SubmitBrowserRecoveryJSON; recompila el AAR desde el motor actualizado."
         )
     }
+    fun supportsBrowserSessions(): Boolean = false
+    fun updateBrowserSessionCookiesJson(sessionsJson: String) {
+        throw UnsupportedOperationException("El motor Go no admite sesiones WebView.")
+    }
     override fun close()
 }
 
@@ -135,6 +139,8 @@ private class ReflectiveGomobileBackend(private val instance: Any) : EngineBacke
         Long::class.javaPrimitiveType!!
     )
     private val submitBrowserRecoveryMethod: Method? = findOptionalMethod("submitBrowserRecoveryJSON", String::class.java)
+    private val updateBrowserSessionsMethod: Method? =
+        findOptionalMethod("updateBrowserSessionCookiesJSON", String::class.java)
     private val closeMethod = requireMethod("close")
 
     override fun start() {
@@ -196,6 +202,15 @@ private class ReflectiveGomobileBackend(private val instance: Any) : EngineBacke
             "Este KiwaCaptureEngine.aar no incluye SubmitBrowserRecoveryJSON; recompila el AAR desde el motor actualizado."
         )
         invokeVoid(method, recoveryJson)
+    }
+
+    override fun supportsBrowserSessions(): Boolean = updateBrowserSessionsMethod != null
+
+    override fun updateBrowserSessionCookiesJson(sessionsJson: String) {
+        val method = updateBrowserSessionsMethod ?: throw UnsupportedOperationException(
+            "El KiwaCaptureEngine.aar no incluye UpdateBrowserSessionCookiesJSON."
+        )
+        invokeVoid(method, sessionsJson)
     }
 
     override fun close() {

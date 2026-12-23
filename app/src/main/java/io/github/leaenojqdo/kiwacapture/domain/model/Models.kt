@@ -1,5 +1,8 @@
 package io.github.leaenojqdo.kiwacapture.domain.model
 
+import java.net.URI
+import java.util.Locale
+
 enum class SupportedSite(val wireName: String, val displayName: String, val defaultDomain: String) {
     CHATURBATE("chaturbate", "Chaturbate", "https://chaturbate.com/"),
     STRIPCHAT("stripchat", "Stripchat", "https://stripchat.com/");
@@ -108,9 +111,33 @@ object ChannelIdentity {
         return allowedUsernameChars.replace(raw, "").trim()
     }
 
+    /** Extracts a model name from an HTTPS regional Stripchat profile URL. */
+    fun sanitizeUsername(site: SupportedSite, raw: String): String {
+        val trimmed = raw.trim()
+        if (site == SupportedSite.STRIPCHAT &&
+            (trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.startsWith("http://", ignoreCase = true))
+        ) {
+            val uri = runCatching { URI(trimmed) }.getOrNull() ?: return ""
+            val host = uri.host?.lowercase(Locale.US)?.trimEnd('.')
+            val allowedHost = host == "stripchat.com" || host?.endsWith(".stripchat.com") == true
+            val path = uri.rawPath.orEmpty().trim('/')
+            val secure = uri.scheme.equals("https", ignoreCase = true)
+            val safePort = uri.port == -1 || uri.port == 443
+            if (secure && safePort && uri.userInfo == null && allowedHost &&
+                uri.rawQuery.isNullOrEmpty() && uri.rawFragment == null &&
+                path.isNotEmpty() && '/' !in path
+            ) {
+                return sanitizeUsername(path)
+            }
+            return ""
+        }
+        return sanitizeUsername(trimmed)
+    }
+
     /** Matches entity.ChannelID(site, username) in Go exactly. */
     fun buildId(site: SupportedSite, rawUsername: String): String {
-        val clean = sanitizeUsername(rawUsername)
+        val clean = sanitizeUsername(site, rawUsername)
         return "${site.wireName}__$clean"
     }
 
@@ -132,7 +159,7 @@ object ChannelIdentity {
         if (!SupportedSite.isSupported(siteRaw)) {
             return "Sitio no compatible. Selecciona Chaturbate o Stripchat."
         }
-        val sanitized = sanitizeUsername(usernameRaw)
+        val sanitized = sanitizeUsername(SupportedSite.normalize(siteRaw), usernameRaw)
         if (sanitized.isBlank()) {
             return "Introduce un nombre de usuario válido (letras, números, _ o -)."
         }

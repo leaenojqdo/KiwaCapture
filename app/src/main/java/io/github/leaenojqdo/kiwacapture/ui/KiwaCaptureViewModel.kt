@@ -12,6 +12,8 @@ import io.github.leaenojqdo.kiwacapture.domain.model.ChannelIdentity
 import io.github.leaenojqdo.kiwacapture.domain.model.StagedFileEntry
 import io.github.leaenojqdo.kiwacapture.domain.model.SupportedSite
 import io.github.leaenojqdo.kiwacapture.engine.StripchatBrowserRequestContext
+import io.github.leaenojqdo.kiwacapture.engine.EngineJsonCodec
+import io.github.leaenojqdo.kiwacapture.security.AccountPlatform
 import io.github.leaenojqdo.kiwacapture.security.EngineSecrets
 import io.github.leaenojqdo.kiwacapture.service.BatteryOptimizationHelper
 import io.github.leaenojqdo.kiwacapture.service.EngineCoordinatorSnapshot
@@ -22,7 +24,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class SecretsStatusUi(
     val hasChaturbateCookies: Boolean = false,
@@ -50,6 +54,7 @@ class KiwaCaptureViewModel(application: Application) : AndroidViewModel(applicat
     private val historyRepo = app.recordingHistoryRepository
     private val settingsRepo = app.settingsRepository
     private val secretStore = app.secretStore
+    private val accountSessions = app.accountSessionRepository
 
     private var secretsRevision = 0L
     private val _secretsStatus = MutableStateFlow(readSecretsStatus())
@@ -107,6 +112,53 @@ class KiwaCaptureViewModel(application: Application) : AndroidViewModel(applicat
 
     fun refreshBatteryStatus() {
         _batteryUnrestricted.value = BatteryOptimizationHelper.isIgnoringOptimizations(app)
+    }
+
+    fun refreshAccountSessions() {
+        viewModelScope.launch {
+            updateAccountSessions()
+                .onFailure {
+                    _snackbarMessage.value =
+                        "La sesión queda guardada en WebView, pero este motor no puede recibirla todavía."
+                }
+        }
+    }
+
+    private suspend fun updateAccountSessions(): Result<Unit> {
+        val snapshot = runCatching {
+            withContext(Dispatchers.IO) {
+                accountSessions.flush()
+                accountSessions.snapshotForGo()
+            }
+        }.getOrElse { return Result.failure(it) }
+        val sessions = snapshot.bySite.takeIf { snapshot.supported }.orEmpty()
+        return coordinator.updateBrowserSessions(EngineJsonCodec.encodeBrowserSessions(sessions))
+    }
+
+    fun accountSelectiveDeleteSupported(): Boolean =
+        runCatching { accountSessions.selectiveDeletionSupported() }.getOrDefault(false)
+
+    fun accountCookieInfoSupported(): Boolean =
+        runCatching { accountSessions.cookieInfoSupported() }.getOrDefault(false)
+
+    fun deleteAccountSession(platform: AccountPlatform) {
+        viewModelScope.launch {
+            if (!accountSessions.selectiveDeletionSupported()) {
+                _snackbarMessage.value = "Este WebView no permite borrar datos por sitio de forma fiable."
+                return@launch
+            }
+            val deleted = runCatching { accountSessions.deleteSite(platform) }.getOrDefault(false)
+            if (!deleted) {
+                _snackbarMessage.value = "No se pudo confirmar el borrado selectivo; no se borraron datos globales."
+                return@launch
+            }
+            val syncResult = updateAccountSessions()
+            _snackbarMessage.value = if (syncResult.isSuccess) {
+                "Datos del sitio eliminados. Los datos de dominios auxiliares compartidos pueden permanecer."
+            } else {
+                "Datos WebView eliminados, pero el motor activo no confirmó la retirada de su snapshot temporal. Detén el servicio para descartarlo."
+            }
+        }
     }
 
     fun refreshStaging() {

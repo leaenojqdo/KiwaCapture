@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -54,6 +55,7 @@ import io.github.leaenojqdo.kiwacapture.R
 import io.github.leaenojqdo.kiwacapture.data.repository.AppSettings
 import io.github.leaenojqdo.kiwacapture.domain.model.LogSeverity
 import io.github.leaenojqdo.kiwacapture.service.BatteryOptimizationHelper
+import io.github.leaenojqdo.kiwacapture.security.AccountPlatform
 import io.github.leaenojqdo.kiwacapture.ui.KiwaUiState
 import io.github.leaenojqdo.kiwacapture.ui.components.GlassPanel
 import io.github.leaenojqdo.kiwacapture.ui.components.StatusPill
@@ -208,6 +210,10 @@ fun SettingsScreen(
     onSaveSecrets: (String, String, String) -> Unit,
     onClearSecrets: () -> Unit,
     onRefreshBattery: () -> Unit,
+    onOpenAccount: (AccountPlatform) -> Unit,
+    onDeleteAccount: (AccountPlatform) -> Unit,
+    selectiveDeleteSupported: Boolean,
+    cookieInfoSupported: Boolean,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalAeroPalette.current
@@ -226,6 +232,7 @@ fun SettingsScreen(
     var cbCookiesInput by remember { mutableStateOf("") }
     var scCookiesInput by remember { mutableStateOf("") }
     var pdKeyInput by remember { mutableStateOf("") }
+    var confirmDelete by remember { mutableStateOf<AccountPlatform?>(null) }
 
     var notifGranted by remember {
         mutableStateOf(
@@ -266,6 +273,60 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.headlineSmall,
                 color = palette.textPrimary
             )
+        }
+
+        item {
+            GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                Text("Cuentas y sesiones", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "El navegador usa el perfil WebView persistente compartido. El estado de autenticación no se verifica automáticamente.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary
+                )
+                if (!cookieInfoSupported) {
+                    Text(
+                        "Este WebView no expone atributos de cookies a la app; las capturas usarán solo la configuración legacy de Go.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                AccountPlatform.entries.forEach { platform ->
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Text(platform.label, style = MaterialTheme.typography.titleSmall, color = palette.textPrimary)
+                        Text(
+                            "Estado: desconocido (no verificado)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textSecondary
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onOpenAccount(platform) },
+                                modifier = Modifier.testTag("account_open_${platform.site}")
+                            ) {
+                                Text("Iniciar sesión / abrir")
+                            }
+                            OutlinedButton(
+                                onClick = { confirmDelete = platform },
+                                enabled = selectiveDeleteSupported,
+                                modifier = Modifier.testTag("account_delete_${platform.site}")
+                            ) {
+                                Text("Eliminar datos")
+                            }
+                        }
+                        if (!selectiveDeleteSupported) {
+                            Text(
+                                "El WebView instalado no confirma soporte para borrado por sitio. No se realizará ningún borrado.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
         }
 
         // Storage & SAF
@@ -599,5 +660,26 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+
+    confirmDelete?.let { platform ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("Eliminar datos de ${platform.label}?") },
+            text = {
+                Text(
+                    "Se solicitará el borrado de datos WebView atribuibles al sitio. Otros dominios auxiliares compartidos pueden conservar datos. Las cookies legacy importadas en Ajustes se conservarán."
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    confirmDelete = null
+                    onDeleteAccount(platform)
+                }) { Text("Eliminar") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { confirmDelete = null }) { Text("Cancelar") }
+            }
+        )
     }
 }

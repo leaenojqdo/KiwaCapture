@@ -176,6 +176,34 @@ func TestBrowserRecoveryValidationAndConsumption(t *testing.T) {
 	}
 }
 
+func TestSubmitBrowserRecoveryRemovesVolatileLLHLSReloadParams(t *testing.T) {
+	ResetBrowserRecoveryCache()
+	t.Cleanup(ResetBrowserRecoveryCache)
+
+	const submitted = "https://media-hls.doppiocdn.media/live/master.m3u8?playlistType=lowLatency&psch=v2&pkey=a%2Fb&_HLS_msn=1304&_HLS_part=1&_HLS_skip=YES"
+	const want = "https://media-hls.doppiocdn.media/live/master.m3u8?playlistType=lowLatency&psch=v2&pkey=a%2Fb"
+	for _, tc := range []struct {
+		name    string
+		payload BrowserRecoveryPayload
+	}{
+		{name: "explicit playlist", payload: BrowserRecoveryPayload{Username: "reload-demo", PlaylistURL: submitted}},
+		{name: "selected resource", payload: BrowserRecoveryPayload{Username: "reload-demo", ResourceURLs: []string{submitted}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ResetBrowserRecoveryCache()
+			if err := SubmitBrowserRecovery(tc.payload); err != nil {
+				t.Fatalf("SubmitBrowserRecovery: %v", err)
+			}
+			hint, ok := GetBrowserRecovery("reload-demo")
+			if !ok {
+				t.Fatal("recovery hint was not stored")
+			}
+			if hint.PlaylistURL != want {
+				t.Fatalf("recovered playlist = %q, want %q", hint.PlaylistURL, want)
+			}
+		})
+	}
+}
 
 func TestGetBrowserRecoveryCanBeReusedUntilExpiry(t *testing.T) {
 	ResetBrowserRecoveryCache()
@@ -183,7 +211,7 @@ func TestGetBrowserRecoveryCanBeReusedUntilExpiry(t *testing.T) {
 
 	const playlist = "https://media-hls.doppiocdn.media/live/master.m3u8?playlistType=lowLatency"
 	if err := SubmitBrowserRecovery(BrowserRecoveryPayload{
-		Username: "resume-demo",
+		Username:    "resume-demo",
 		PlaylistURL: playlist,
 	}); err != nil {
 		t.Fatalf("SubmitBrowserRecovery: %v", err)

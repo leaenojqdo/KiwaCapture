@@ -71,7 +71,7 @@
     <string name="battery_unrestricted">Sin restricciones</string>
     <string name="battery_optimized">Optimización activa</string>
     <string name="battery_explanation">Permitir uso sin restricciones de batería mejora la estabilidad en segundo plano, pero no elimina los límites de servicios foreground ni las detenciones manuales de Android.</string>
-    <string name="privacy_notice">Sin telemetría, publicidad ni servidores externos. Cookies y claves se cifran con Android Keystore y nunca se escriben en logs ni snapshots. La verificación TLS permanece siempre activa.</string>
+    <string name="privacy_notice">Sin telemetría, publicidad ni servidores externos. Las credenciales legacy se cifran con Android Keystore; la sesión del navegador permanece en el almacenamiento privado persistente de WebView. No se escriben cookies, tokens ni contraseñas en logs. La verificación TLS permanece siempre activa.</string>
     <string name="http_403_note">Un error HTTP 403 indica acceso denegado por servidor o CDN; no demuestra por sí solo que la sala sea privada.</string>
 
     <!-- Accessibility -->
@@ -85,7 +85,13 @@
     <!-- Isolated profiles & Stripchat recovery -->
     <string name="profile_chaturbate_title">Perfil Chaturbate</string>
     <string name="profile_stripchat_title">Perfil Stripchat</string>
-    <string name="profile_isolation_note">Las cookies y el User-Agent de cada sitio se mantienen estrictamente separados y nunca se envían a CDNs ni al otro servicio.</string>
+    <string name="profile_isolation_note">La configuración legacy de Go se conserva separada por servicio. Los navegadores de Stripchat y Chaturbate comparten el perfil WebView predeterminado; las cookies solo se aplican a destinos cuyo dominio, ruta y expiración coinciden.</string>
+    <string name="account_sessions_title">Cuentas y sesiones</string>
+    <string name="account_session_unknown">Estado: desconocido (no verificado)</string>
+    <string name="account_session_shared_profile">El navegador usa el perfil WebView persistente compartido. La presencia de datos locales no confirma que la plataforma acepte la sesión.</string>
+    <string name="account_session_delete_unavailable">El WebView instalado no confirma soporte para borrado por sitio. No se realizará ningún borrado.</string>
+    <string name="account_session_delete_warning">Se solicitará el borrado de datos WebView atribuibles al sitio. Otros dominios auxiliares compartidos pueden conservar datos.</string>
+    <string name="account_session_external_google">Google requiere el navegador del sistema. La sesión externa no se copia automáticamente a KiwaCapture.</string>
     <string name="stripchat_recovery_title">Recuperación Stripchat · %1$s</string>
     <string name="stripchat_recovery_firefox_notice">Este WebView no comparte automáticamente la sesión de Fennec. Las cookies guardadas se aplican solo al dominio Stripchat; si no inicia sesión, puedes hacerlo aquí. No se copian cookies de Stripchat a las CDNs ni cookies de desafío anti-bot.</string>
     <string name="stripchat_recovery_send">Enviar al motor</string>

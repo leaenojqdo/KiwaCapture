@@ -1,6 +1,7 @@
 package entity
 
 import (
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -34,9 +35,30 @@ type ChannelConfig struct {
 }
 
 func (c *ChannelConfig) Sanitize() {
+	c.Site = NormalizeSite(c.Site)
+	if c.Site == "stripchat" {
+		c.Username = normalizeStripchatProfileURL(c.Username)
+	}
 	c.Username = regexp.MustCompile(`[^a-zA-Z0-9_-]`).ReplaceAllString(c.Username, "")
 	c.Username = strings.TrimSpace(c.Username)
-	c.Site = NormalizeSite(c.Site)
+}
+
+func normalizeStripchatProfileURL(raw string) string {
+	candidate := strings.TrimSpace(raw)
+	u, err := url.Parse(candidate)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil ||
+		(u.Port() != "" && u.Port() != "443") || u.RawQuery != "" || u.Fragment != "" {
+		return raw
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host != "stripchat.com" && !strings.HasSuffix(host, ".stripchat.com") {
+		return raw
+	}
+	username := strings.Trim(u.Path, "/")
+	if username == "" || strings.Contains(username, "/") {
+		return raw
+	}
+	return username
 }
 
 // NormalizeSite returns a supported site name, defaulting to Chaturbate.
@@ -122,12 +144,13 @@ type Config struct {
 	Cookies             string
 	UserAgent           string
 	Domain              string
-	ChaturbateCookies   string `json:"chaturbate_cookies,omitempty"`
-	ChaturbateUserAgent string `json:"chaturbate_user_agent,omitempty"`
-	StripchatCookies    string `json:"stripchat_cookies,omitempty"`
-	StripchatUserAgent  string `json:"stripchat_user_agent,omitempty"`
-	StripchatDomain     string `json:"stripchat_domain,omitempty"`
-	RecordingRoot       string `json:"recording_root,omitempty"` // private staging root supplied by the host platform
+	ChaturbateCookies   string                 `json:"chaturbate_cookies,omitempty"`
+	ChaturbateUserAgent string                 `json:"chaturbate_user_agent,omitempty"`
+	StripchatCookies    string                 `json:"stripchat_cookies,omitempty"`
+	StripchatUserAgent  string                 `json:"stripchat_user_agent,omitempty"`
+	StripchatDomain     string                 `json:"stripchat_domain,omitempty"`
+	BrowserSessions     *BrowserSessionCookies `json:"-"`
+	RecordingRoot       string                 `json:"recording_root,omitempty"` // private staging root supplied by the host platform
 	CompletedDir        string
 	FinalizeMode        string
 	FFmpegEncoder       string
@@ -224,4 +247,3 @@ func (c *Config) EffectiveStripchatUserAgent() string {
 	}
 	return c.StripchatUserAgent
 }
-

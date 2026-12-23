@@ -61,6 +61,8 @@ import io.github.leaenojqdo.kiwacapture.ui.screens.DashboardScreen
 import io.github.leaenojqdo.kiwacapture.ui.screens.RecordingsScreen
 import io.github.leaenojqdo.kiwacapture.ui.screens.RecoveryScreen
 import io.github.leaenojqdo.kiwacapture.ui.screens.SettingsScreen
+import io.github.leaenojqdo.kiwacapture.ui.screens.AccountWebViewScreen
+import io.github.leaenojqdo.kiwacapture.security.AccountPlatform
 import io.github.leaenojqdo.kiwacapture.ui.theme.KiwaCaptureTheme
 import io.github.leaenojqdo.kiwacapture.ui.theme.LocalAeroPalette
 
@@ -87,6 +89,7 @@ fun KiwaCaptureRoot(viewModel: KiwaCaptureViewModel) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
+    val isAccountBrowser = currentDestination?.route?.startsWith("account-browser/") == true
 
     LaunchedEffect(snackbarMessage) {
         snackbarMessage?.let { msg ->
@@ -118,7 +121,7 @@ fun KiwaCaptureRoot(viewModel: KiwaCaptureViewModel) {
                     contentWindowInsets = WindowInsets.safeDrawing,
                     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                     bottomBar = {
-                        if (!useRail) {
+                        if (!useRail && !isAccountBrowser) {
                             NavigationBar(
                                 containerColor = palette.navContainer,
                                 windowInsets = WindowInsets.navigationBars
@@ -162,7 +165,7 @@ fun KiwaCaptureRoot(viewModel: KiwaCaptureViewModel) {
                             .fillMaxSize()
                             .padding(innerPadding)
                     ) {
-                        if (useRail) {
+                        if (useRail && !isAccountBrowser) {
                             NavigationRail(
                                 containerColor = palette.navContainer,
                                 modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
@@ -246,7 +249,27 @@ fun KiwaCaptureRoot(viewModel: KiwaCaptureViewModel) {
                                         onResetFolder = viewModel::resetToDefaultFolder,
                                         onSaveSecrets = viewModel::saveSecrets,
                                         onClearSecrets = viewModel::clearSecrets,
-                                        onRefreshBattery = viewModel::refreshBatteryStatus
+                                        onRefreshBattery = viewModel::refreshBatteryStatus,
+                                        onOpenAccount = { platform ->
+                                            navController.navigate("account-browser/${platform.site}")
+                                        },
+                                        onDeleteAccount = viewModel::deleteAccountSession,
+                                        selectiveDeleteSupported = viewModel.accountSelectiveDeleteSupported(),
+                                        cookieInfoSupported = viewModel.accountCookieInfoSupported()
+                                    )
+                                }
+                                composable("account-browser/stripchat") {
+                                    AccountWebViewScreen(
+                                        platform = AccountPlatform.STRIPCHAT,
+                                        onClose = { navController.popBackStack() },
+                                        onBrowserClosed = viewModel::refreshAccountSessions
+                                    )
+                                }
+                                composable("account-browser/chaturbate") {
+                                    AccountWebViewScreen(
+                                        platform = AccountPlatform.CHATURBATE,
+                                        onClose = { navController.popBackStack() },
+                                        onBrowserClosed = viewModel::refreshAccountSessions
                                     )
                                 }
                             }

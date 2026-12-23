@@ -23,7 +23,13 @@ data class EngineInitConfig(
     val stripchatDomain: String = "https://stripchat.com/",
     val debug: Boolean = false,
     val stripchatPdKey: String = "",
-    val notifyStreamOnline: Boolean = false
+    val notifyStreamOnline: Boolean = false,
+    val browserSessions: Map<String, List<BrowserSessionCookieSnapshot>> = emptyMap()
+)
+
+data class BrowserSessionCookieSnapshot(
+    val sourceUrl: String,
+    val setCookieInfo: String
 )
 
 data class StripchatBrowserCookieSnapshot(
@@ -94,8 +100,52 @@ object EngineJsonCodec {
             put("debug", config.debug)
             if (config.stripchatPdKey.isNotBlank()) put("stripchat_pd_key", config.stripchatPdKey)
             put("notify_stream_online", config.notifyStreamOnline)
+            if (config.browserSessions.isNotEmpty()) {
+                put("browser_sessions", JSONObject().apply {
+                    config.browserSessions.forEach { (site, snapshots) ->
+                        if (site == "stripchat" || site == "chaturbate") {
+                            put(site, JSONArray().apply {
+                                snapshots.take(128).forEach { snapshot ->
+                                    if (snapshot.sourceUrl.length <= 2048 &&
+                                        snapshot.setCookieInfo.length <= 4096 &&
+                                        !snapshot.setCookieInfo.contains('\r') &&
+                                        !snapshot.setCookieInfo.contains('\n')
+                                    ) {
+                                        put(JSONObject().apply {
+                                            put("source_url", snapshot.sourceUrl)
+                                            put("set_cookie_info", snapshot.setCookieInfo)
+                                        })
+                                    }
+                                }
+                            })
+                        }
+                    }
+                })
+            }
         }.toString()
     }
+
+    fun encodeBrowserSessions(sessions: Map<String, List<BrowserSessionCookieSnapshot>>): String =
+        JSONObject().apply {
+            sessions.forEach { (site, snapshots) ->
+                if (site == "stripchat" || site == "chaturbate") {
+                    put(site, JSONArray().apply {
+                        snapshots.take(128).forEach { snapshot ->
+                            if (snapshot.sourceUrl.length <= 2048 &&
+                                snapshot.setCookieInfo.length <= 4096 &&
+                                !snapshot.setCookieInfo.contains('\r') &&
+                                !snapshot.setCookieInfo.contains('\n')
+                            ) {
+                                put(JSONObject().apply {
+                                    put("source_url", snapshot.sourceUrl)
+                                    put("set_cookie_info", snapshot.setCookieInfo)
+                                })
+                            }
+                        }
+                    })
+                }
+            }
+        }.toString()
 
     fun encodeBrowserRecovery(
         channelId: String,

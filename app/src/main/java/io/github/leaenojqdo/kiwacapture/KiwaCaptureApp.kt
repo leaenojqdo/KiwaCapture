@@ -8,6 +8,7 @@ import io.github.leaenojqdo.kiwacapture.data.repository.RecordingHistoryReposito
 import io.github.leaenojqdo.kiwacapture.data.repository.SettingsRepository
 import io.github.leaenojqdo.kiwacapture.notifications.RecordingNotificationManager
 import io.github.leaenojqdo.kiwacapture.security.KeystoreSecretStore
+import io.github.leaenojqdo.kiwacapture.security.AccountSessionRepository
 import io.github.leaenojqdo.kiwacapture.service.EngineCoordinator
 import io.github.leaenojqdo.kiwacapture.storage.StagingDirectories
 import io.github.leaenojqdo.kiwacapture.storage.StagingFileExporter
@@ -22,6 +23,8 @@ class KiwaCaptureApp : Application() {
     lateinit var settingsRepository: SettingsRepository
         private set
     lateinit var secretStore: KeystoreSecretStore
+        private set
+    lateinit var accountSessionRepository: AccountSessionRepository
         private set
     lateinit var stagingDirectories: StagingDirectories
         private set
@@ -44,6 +47,7 @@ class KiwaCaptureApp : Application() {
         recordingHistoryRepository = RecordingHistoryRepository(database.recordingDao())
         settingsRepository = SettingsRepository(applicationContext)
         secretStore = KeystoreSecretStore(applicationContext)
+        accountSessionRepository = AccountSessionRepository()
         stagingDirectories = StagingDirectories.forContext(applicationContext).also { it.ensureExists() }
         fileExporter = StagingFileExporter(applicationContext, stagingDirectories)
         engineCoordinator = EngineCoordinator(
@@ -53,7 +57,8 @@ class KiwaCaptureApp : Application() {
             settingsRepository = settingsRepository,
             secretStore = secretStore,
             staging = stagingDirectories,
-            exporter = fileExporter
+            exporter = fileExporter,
+            accountSessionRepository = accountSessionRepository
         )
     }
 }

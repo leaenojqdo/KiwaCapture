@@ -28,6 +28,22 @@ class EngineJsonCodecTest {
         assertEquals("demouser_-1", ChannelIdentity.sanitizeUsername("demo user@!#_-1"))
         assertEquals("chaturbate__demouser", ChannelIdentity.buildId(SupportedSite.CHATURBATE, "demo user!"))
         assertEquals("stripchat__model99", ChannelIdentity.buildId(SupportedSite.STRIPCHAT, "model99"))
+        assertEquals(
+            "stripchat__Zorrita_Fox",
+            ChannelIdentity.buildId(SupportedSite.STRIPCHAT, "https://es.stripchat.com/Zorrita_Fox")
+        )
+        assertEquals(
+            "stripchat__LaraLuxx",
+            ChannelIdentity.buildId(SupportedSite.STRIPCHAT, "https://stripchat.com/LaraLuxx/")
+        )
+        assertEquals(
+            "chaturbate__httpsesstripchatcommodel",
+            ChannelIdentity.buildId(SupportedSite.CHATURBATE, "https://es.stripchat.com/model")
+        )
+        assertEquals(
+            "",
+            ChannelIdentity.sanitizeUsername(SupportedSite.STRIPCHAT, "https://stripchat.com.attacker.example/model")
+        )
     }
 
     @Test

@@ -6,7 +6,10 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-val engineAarFile = file("libs/KiwaCaptureEngine.aar")
+val engineAarFile = System.getenv("KIWA_ENGINE_AAR_PATH")
+    ?.takeIf { it.isNotBlank() }
+    ?.let { file(it) }
+    ?: file("libs/KiwaCaptureEngine.aar")
 val hasEngineAar = engineAarFile.isFile
 
 // Debug/Robolectric builds may run without the native engine so UI tests can
@@ -40,6 +43,10 @@ val verifyEngineAarForRelease = tasks.register("verifyEngineAarForRelease") {
 }
 
 tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn(verifyEngineAarForRelease)
+}
+
+tasks.matching { it.name == "preIsolatedTestBuild" }.configureEach {
     dependsOn(verifyEngineAarForRelease)
 }
 
@@ -104,6 +111,16 @@ android {
                 abiFilters += "arm64-v8a"
             }
             if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+        if (hasReleaseSigning) {
+            create("isolatedTest") {
+                initWith(getByName("release"))
+                applicationIdSuffix = ".isolatedtest"
+                versionNameSuffix = "-isolatedtest"
+                isMinifyEnabled = false
+                isShrinkResources = false
                 signingConfig = signingConfigs.getByName("release")
             }
         }

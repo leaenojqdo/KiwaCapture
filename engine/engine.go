@@ -81,21 +81,22 @@ type channelSnapshot struct {
 // Engine owns one isolated recording runtime. Android should create one instance
 // per application process and persist channel configuration in its native store.
 type engineConfig struct {
-	RecordingRoot       string `json:"recording_root"`
-	Domain              string `json:"domain"`
-	Interval            int    `json:"interval"`
-	Framerate           int    `json:"framerate"`
-	Resolution          int    `json:"resolution"`
-	Cookies             string `json:"cookies"`
-	UserAgent           string `json:"user_agent"`
-	ChaturbateCookies   string `json:"chaturbate_cookies"`
-	ChaturbateUserAgent string `json:"chaturbate_user_agent"`
-	StripchatCookies    string `json:"stripchat_cookies"`
-	StripchatUserAgent  string `json:"stripchat_user_agent"`
-	StripchatDomain     string `json:"stripchat_domain"`
-	Debug               bool   `json:"debug"`
-	StripchatPDKey      string `json:"stripchat_pd_key"`
-	NotifyStreamOnline  bool   `json:"notify_stream_online"`
+	RecordingRoot       string                                    `json:"recording_root"`
+	Domain              string                                    `json:"domain"`
+	Interval            int                                       `json:"interval"`
+	Framerate           int                                       `json:"framerate"`
+	Resolution          int                                       `json:"resolution"`
+	Cookies             string                                    `json:"cookies"`
+	UserAgent           string                                    `json:"user_agent"`
+	ChaturbateCookies   string                                    `json:"chaturbate_cookies"`
+	ChaturbateUserAgent string                                    `json:"chaturbate_user_agent"`
+	StripchatCookies    string                                    `json:"stripchat_cookies"`
+	StripchatUserAgent  string                                    `json:"stripchat_user_agent"`
+	StripchatDomain     string                                    `json:"stripchat_domain"`
+	Debug               bool                                      `json:"debug"`
+	StripchatPDKey      string                                    `json:"stripchat_pd_key"`
+	NotifyStreamOnline  bool                                      `json:"notify_stream_online"`
+	BrowserSessions     map[string][]entity.BrowserCookieSnapshot `json:"browser_sessions,omitempty"`
 }
 
 type Engine struct {
@@ -133,6 +134,12 @@ func NewEngine(configJSON string) (*Engine, error) {
 		Debug:               input.Debug,
 		StripchatPDKey:      input.StripchatPDKey,
 		NotifyStreamOnline:  input.NotifyStreamOnline,
+		BrowserSessions:     entity.NewBrowserSessionCookies(),
+	}
+	for site, snapshots := range input.BrowserSessions {
+		if site == "chaturbate" || site == "stripchat" {
+			cfg.BrowserSessions.Replace(site, snapshots)
+		}
 	}
 	engineInstanceMu.Lock()
 	if engineInstanceActive {
@@ -211,6 +218,29 @@ func NewEngine(configJSON string) (*Engine, error) {
 	}
 	initialized = true
 	return e, nil
+}
+
+// UpdateBrowserSessionCookiesJSON replaces transient WebView cookie snapshots.
+// Data remains in memory and is applied only to matching first-party requests.
+func (e *Engine) UpdateBrowserSessionCookiesJSON(raw string) error {
+	if len(raw) > 4<<20 {
+		return errors.New("browser session cookie update exceeds size limit")
+	}
+	var input map[string][]entity.BrowserCookieSnapshot
+	if err := json.Unmarshal([]byte(raw), &input); err != nil {
+		return fmt.Errorf("decode browser session cookies: %w", err)
+	}
+	e.mu.RLock()
+	if e.closed {
+		e.mu.RUnlock()
+		return errClosed
+	}
+	store := e.config.BrowserSessions
+	e.mu.RUnlock()
+	for _, site := range []string{"chaturbate", "stripchat"} {
+		store.Replace(site, input[site])
+	}
+	return nil
 }
 
 func (e *Engine) Start() error {

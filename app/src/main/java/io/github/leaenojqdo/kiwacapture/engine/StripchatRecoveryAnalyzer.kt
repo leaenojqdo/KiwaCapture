@@ -586,10 +586,8 @@ class StripchatRecoveryCollector(
     }
 
     fun snapshot(): RecoveryDiagnostics {
-        val best = candidates.values.maxWithOrNull(
-            compareBy<RecoveryCandidate> { it.score }
-                .thenBy { if (it.hasExplicitM3u8) 1 else 0 }
-        )
+        val rankedCandidates = rankedCandidates()
+        val best = rankedCandidates.firstOrNull()
         val prioritizedUrls = buildPrioritizedObservedUrls()
         val summary = buildDiscardSummary()
         return RecoveryDiagnostics(
@@ -610,18 +608,27 @@ class StripchatRecoveryCollector(
         discardCounts[reason] = (discardCounts[reason] ?: 0) + 1
     }
 
+    private fun rankedCandidates(): List<RecoveryCandidate> = candidates.values.sortedWith(
+        compareByDescending<RecoveryCandidate> { it.score }
+            .thenByDescending { it.hasExplicitM3u8 }
+    )
+
     /**
      * Keeps playlist candidates and CDN media segments first so the Go engine's
      * MOUFLON mask learner keeps real playlist+segment pairs even when capped at 64 URLs.
      */
     private fun buildPrioritizedObservedUrls(): List<String> {
         val ordered = LinkedHashSet<String>()
-        candidates.values
-            .sortedByDescending { it.score }
-            .forEach { ordered.add(it.url) }
+        val rankedCandidates = rankedCandidates()
+        // Keep the exact playlist chosen by the dialog first, but reserve the
+        // remaining budget for real CDN segments. MOUFLON recovery needs a
+        // playlist/segment pair; putting every LL-HLS reload URL first can
+        // otherwise consume all 64 slots before any segment is included.
+        rankedCandidates.firstOrNull()?.let { ordered.add(it.url) }
         observedEcosystemUrls.values
             .filter { StripchatRecoveryAnalyzer.isCdnSegmentResource(it) }
             .forEach { ordered.add(it) }
+        rankedCandidates.drop(1).forEach { ordered.add(it.url) }
         observedEcosystemUrls.values
             .filter { it.contains("img.doppiocdn.net/thumbs/", ignoreCase = true) || it.contains("/previews/", ignoreCase = true) }
             .forEach { ordered.add(it) }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"sort"
@@ -480,16 +481,93 @@ func (h *Req) resolveCookies(target *url.URL, cfg *entity.Config) string {
 		if h.service == "chaturbate" {
 			return ""
 		}
-		return cfg.EffectiveStripchatCookies()
+		return mergeCookieHeaders(cfg.EffectiveStripchatCookies(),
+			browserSessionCookieHeader(target, cfg, "stripchat"))
 	}
 	if hostMatchesDomain(host, cbHost, "chaturbate.com") {
 		if h.service == "stripchat" {
 			return ""
 		}
-		return cfg.EffectiveChaturbateCookies()
+		return mergeCookieHeaders(cfg.EffectiveChaturbateCookies(),
+			browserSessionCookieHeader(target, cfg, "chaturbate"))
 	}
 	// Never send session cookies to CDNs or unrelated third-party hosts.
 	return ""
+}
+
+func mergeCookieHeaders(legacy, browser string) string {
+	entries := parseCookieEntries(legacy)
+	indices := make(map[string]int, len(entries))
+	for i, entry := range entries {
+		if _, exists := indices[entry.name]; !exists {
+			indices[entry.name] = i
+		}
+	}
+	for _, entry := range parseCookieEntries(browser) {
+		if index, exists := indices[entry.name]; exists {
+			entries[index].value = entry.value
+			continue
+		}
+		indices[entry.name] = len(entries)
+		entries = append(entries, entry)
+	}
+	return serializeCookieEntries(entries)
+}
+
+// browserSessionCookieHeader applies only WebView snapshots whose source URL
+// and cookie attributes are valid for this first-party target. It deliberately
+// never considers CDN or unrelated hosts.
+func browserSessionCookieHeader(target *url.URL, cfg *entity.Config, site string) string {
+	if target == nil || cfg == nil || cfg.BrowserSessions == nil ||
+		!strings.EqualFold(target.Scheme, "https") {
+		return ""
+	}
+	root := "chaturbate.com"
+	if site == "stripchat" {
+		root = "stripchat.com"
+	}
+	jar, _ := cookiejar.New(nil)
+	for i, snapshot := range cfg.BrowserSessions.Snapshot(site) {
+		if i >= 128 || len(snapshot.SourceURL) > 2048 || len(snapshot.SetCookieInfo) > 4096 {
+			break
+		}
+		source, err := url.Parse(strings.TrimSpace(snapshot.SourceURL))
+		if err != nil || !strings.EqualFold(source.Scheme, "https") ||
+			!hostMatchesDomain(strings.ToLower(source.Hostname()), root, root) {
+			continue
+		}
+		raw := strings.TrimSpace(snapshot.SetCookieInfo)
+		if hasCookieAttribute(raw, "partitioned") {
+			continue
+		}
+		cookie, err := http.ParseSetCookie(raw)
+		if err != nil || cookie == nil || cookie.Name == "" {
+			continue
+		}
+		if cookie.Domain != "" &&
+			!hostMatchesDomain(strings.ToLower(strings.TrimPrefix(cookie.Domain, ".")), root, root) {
+			continue
+		}
+		jar.SetCookies(source, []*http.Cookie{cookie})
+	}
+	cookies := jar.Cookies(target)
+	if len(cookies) == 0 {
+		return ""
+	}
+	pairs := make([]string, 0, len(cookies))
+	for _, cookie := range cookies {
+		pairs = append(pairs, cookie.Name+"="+cookie.Value)
+	}
+	return strings.Join(pairs, "; ")
+}
+
+func hasCookieAttribute(raw, wanted string) bool {
+	for _, part := range strings.Split(raw, ";")[1:] {
+		if strings.EqualFold(strings.TrimSpace(strings.SplitN(part, "=", 2)[0]), wanted) {
+			return true
+		}
+	}
+	return false
 }
 
 func shouldSendConfiguredCookies(target *url.URL, cfg *entity.Config) bool {

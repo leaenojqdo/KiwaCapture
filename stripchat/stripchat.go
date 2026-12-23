@@ -128,8 +128,10 @@ func SubmitBrowserRecovery(payload BrowserRecoveryPayload) error {
 		if !IsAllowedRecoveryURL(playlistURL) || !isDoppioCDNHost(playlistURL) {
 			return fmt.Errorf("stripchat recovery: playlist_url host is not allowed")
 		}
+		playlistURL = stripVolatileHLSReloadParams(playlistURL)
 	} else {
 		playlistURL = selectBrowserPlaylistURL(filteredResources)
+		playlistURL = stripVolatileHLSReloadParams(playlistURL)
 	}
 	if playlistURL == "" {
 		return fmt.Errorf("stripchat recovery: no valid doppiocdn HLS playlist URL provided")
@@ -163,6 +165,37 @@ func SubmitBrowserRecovery(payload BrowserRecoveryPayload) error {
 	}
 	recoveryHints[username] = recoveryHint{payload: clean, createdAt: now}
 	return nil
+}
+
+// stripVolatileHLSReloadParams removes LL-HLS blocking-reload coordinates from
+// a recovered playlist URL. They describe one moment in the live window and
+// must not be replayed by the recorder on every poll (or after pause/resume).
+// Other query components, including MOUFLON pkey and CDN authorization data,
+// are preserved byte-for-byte.
+func stripVolatileHLSReloadParams(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.RawQuery == "" {
+		return rawURL
+	}
+	parts := strings.Split(u.RawQuery, "&")
+	kept := parts[:0]
+	for _, part := range parts {
+		key := part
+		if i := strings.IndexByte(key, '='); i >= 0 {
+			key = key[:i]
+		}
+		if decoded, err := url.QueryUnescape(key); err == nil {
+			key = decoded
+		}
+		switch strings.ToLower(key) {
+		case "_hls_msn", "_hls_part", "_hls_skip":
+			continue
+		default:
+			kept = append(kept, part)
+		}
+	}
+	u.RawQuery = strings.Join(kept, "&")
+	return u.String()
 }
 
 // GetBrowserRecovery returns a fresh (unexpired) recovery hint for username without removing it.

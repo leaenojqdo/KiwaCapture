@@ -25,6 +25,7 @@ import io.github.leaenojqdo.kiwacapture.engine.EngineUnavailableException
 import io.github.leaenojqdo.kiwacapture.engine.GomobileEngineFactory
 import io.github.leaenojqdo.kiwacapture.notifications.RecordingNotificationManager
 import io.github.leaenojqdo.kiwacapture.security.LogRedactor
+import io.github.leaenojqdo.kiwacapture.security.AccountSessionRepository
 import io.github.leaenojqdo.kiwacapture.security.SecretStore
 import io.github.leaenojqdo.kiwacapture.storage.ExportTarget
 import io.github.leaenojqdo.kiwacapture.storage.StagingDirectories
@@ -86,6 +87,7 @@ class EngineCoordinator(
     private val staging: StagingDirectories,
     private val exporter: StagingFileExporter,
     private val engineFactory: EngineFactory = GomobileEngineFactory,
+    private val accountSessionRepository: AccountSessionRepository? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS
 ) {
@@ -128,6 +130,9 @@ class EngineCoordinator(
                 staging.ensureExists()
                 val settings = settingsRepository.current()
                 val secrets = secretStore.loadSecrets()
+                val browserSessionSnapshot = runCatching {
+                    accountSessionRepository?.snapshotForGo()
+                }.getOrNull()
                 activeSecretsForRedaction = listOf(
                     secrets.cookies,
                     secrets.stripchatCookies,
@@ -149,10 +154,21 @@ class EngineCoordinator(
                     stripchatDomain = settings.stripchatDomain,
                     debug = settings.debugMode,
                     stripchatPdKey = secrets.stripchatPdKey,
-                    notifyStreamOnline = settings.notifyStreamOnline
+                    notifyStreamOnline = settings.notifyStreamOnline,
+                    browserSessions = browserSessionSnapshot
+                        ?.takeIf { it.supported }
+                        ?.bySite
+                        .orEmpty()
                 )
 
                 val engine = engineFactory.create(EngineJsonCodec.encodeEngineConfig(initConfig))
+                if (browserSessionSnapshot?.supported == true && !engine.supportsBrowserSessions()) {
+                    appendLog(
+                        null,
+                        LogSeverity.WARNING,
+                        "El AAR actual no admite sesiones WebView; las capturas conservarán el fallback legacy."
+                    )
+                }
                 val storedChannels = channelRepository.getAll()
                 for (ch in storedChannels) {
                     runCatching {
@@ -197,6 +213,19 @@ class EngineCoordinator(
             }
         }
     }
+
+    suspend fun updateBrowserSessions(sessionsJson: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            engineMutex.withLock {
+                val engine = activeEngine ?: return@withLock Result.success(Unit)
+                if (!engine.supportsBrowserSessions()) {
+                    return@withLock Result.failure(
+                        UnsupportedOperationException("El AAR del motor no admite sesiones WebView.")
+                    )
+                }
+                runCatching { engine.updateBrowserSessionCookiesJson(sessionsJson) }
+            }
+        }
 
     suspend fun stopEngine(): Result<Unit> = engineMutex.withLock {
         withContext(Dispatchers.IO) {
@@ -245,7 +274,7 @@ class EngineCoordinator(
         )
         if (error != null) return@withContext Result.failure(IllegalArgumentException(error))
 
-        val cleanUsername = ChannelIdentity.sanitizeUsername(config.username)
+        val cleanUsername = ChannelIdentity.sanitizeUsername(config.site, config.username)
         val normalized = config.copy(
             id = ChannelIdentity.buildId(config.site, cleanUsername),
             username = cleanUsername,
