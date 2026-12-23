@@ -948,7 +948,7 @@ func isCloudflareBlockedResponse(resp *http.Response, body []byte) bool {
 }
 
 func dumpDebugResponse(url string, resp *http.Response, body []byte) {
-	fmt.Printf("[DEBUG] HTTP response for %s (status %d)\n", url, resp.StatusCode)
+	fmt.Printf("[DEBUG] HTTP response for %s (status %d)\n", sanitizeDebugURL(url), resp.StatusCode)
 	tmpFile, err := os.CreateTemp("", "chaturbate-debug-response-*.http")
 	if err != nil {
 		fmt.Printf("[DEBUG]   Failed to create temp file: %v\n", err)
@@ -956,7 +956,7 @@ func dumpDebugResponse(url string, resp *http.Response, body []byte) {
 	}
 	defer tmpFile.Close()
 
-	if _, err := fmt.Fprintf(tmpFile, "URL: %s\nStatus: %s\n", url, resp.Status); err != nil {
+	if _, err := fmt.Fprintf(tmpFile, "URL: %s\nStatus: %s\n", sanitizeDebugURL(url), resp.Status); err != nil {
 		fmt.Printf("[DEBUG]   Failed to write temp file: %v\n", err)
 		return
 	}
@@ -1003,7 +1003,7 @@ func deriveBrowserReferer(target *url.URL, domain string) string {
 }
 
 func dumpDebugRequest(req *http.Request) {
-	fmt.Printf("[DEBUG] HTTP request %s %s\n", req.Method, req.URL.String())
+	fmt.Printf("[DEBUG] HTTP request %s %s\n", req.Method, sanitizeDebugURL(req.URL.String()))
 
 	headerNames := make([]string, 0, len(req.Header))
 	for name := range req.Header {
@@ -1022,6 +1022,20 @@ func dumpDebugRequest(req *http.Request) {
 	} else {
 		fmt.Println("[DEBUG]   Cookies: none")
 	}
+}
+
+// sanitizeDebugURL removes query parameters and userinfo from diagnostics;
+// live-media URLs can carry pkeys, signatures, or short-lived authorization data.
+func sanitizeDebugURL(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "<invalid-url>"
+	}
+	parsed.User = nil
+	parsed.RawQuery = ""
+	parsed.ForceQuery = false
+	parsed.Fragment = ""
+	return parsed.String()
 }
 
 func isSensitiveDebugHeader(name string) bool {
