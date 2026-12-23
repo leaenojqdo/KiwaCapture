@@ -827,7 +827,7 @@ func ExtractBrowserImport(raw string) (cookieHeader, userAgent string) {
 
 func extractHeaderLines(raw string) []string {
 	normalized := strings.ReplaceAll(raw, "\\\r\n", " ")
-	normalized = strings.ReplaceAll(normalized, "\\\n", " ")
+	normalized = strings.ReplaceAll(normalized, "\\n", " ")
 
 	var headers []string
 	segments := strings.Split(normalized, "-H ")
@@ -966,8 +966,8 @@ func dumpDebugResponse(url string, resp *http.Response, body []byte) {
 	}
 	// Response bodies may contain account details or tokens. Keep diagnostic
 	// metadata, but never persist authenticated HTML/JSON into a temp file.
-	if _, err := fmt.Fprintf(tmpFile, "\\nBody omitted (length=%d bytes; may contain session data).\\n", len(body)); err != nil {
-		fmt.Printf("[DEBUG]   Failed to write body metadata: %v\\n", err)
+	if _, err := fmt.Fprintf(tmpFile, "\nBody omitted (length=%d bytes; may contain session data).\n", len(body)); err != nil {
+		fmt.Printf("[DEBUG]   Failed to write body metadata: %v\n", err)
 		return
 	}
 
