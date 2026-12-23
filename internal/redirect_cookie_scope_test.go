@@ -139,3 +139,10 @@ func TestDebugHeaderRedactionRemovesSessionSecrets(t *testing.T) {
 		t.Fatal("source headers were unexpectedly modified")
 	}
 }
+
+func TestDebugURLRemovesQueryAndUserInfo(t *testing.T) {
+	got := sanitizeDebugURL("https://user:password@media.example/live.m3u8?pkey=secret&token=secret#fragment")
+	if got != "https://media.example/live.m3u8" {
+		t.Fatalf("debug URL retained credentials or query data: %q", got)
+	}
+}
