@@ -130,8 +130,12 @@ class EngineCoordinator(
                 staging.ensureExists()
                 val settings = settingsRepository.current()
                 val secrets = secretStore.loadSecrets()
+                val storedChannels = channelRepository.getAll()
+                val channelUsernames = storedChannels
+                    .groupBy { it.site.wireName }
+                    .mapValues { (_, channels) -> channels.map { it.username } }
                 val browserSessionSnapshot = runCatching {
-                    accountSessionRepository?.snapshotForGo()
+                    accountSessionRepository?.snapshotForGo(channelUsernames)
                 }.getOrNull()
                 activeSecretsForRedaction = listOf(
                     secrets.cookies,
@@ -169,7 +173,6 @@ class EngineCoordinator(
                         "El AAR actual no admite sesiones WebView; las capturas conservarán el fallback legacy."
                     )
                 }
-                val storedChannels = channelRepository.getAll()
                 for (ch in storedChannels) {
                     runCatching {
                         engine.addChannel(EngineJsonCodec.encodeChannelConfig(ch, includePaused = true))
