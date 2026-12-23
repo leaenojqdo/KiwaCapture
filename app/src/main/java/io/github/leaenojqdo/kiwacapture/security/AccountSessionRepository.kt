@@ -35,7 +35,7 @@ fun AccountPlatform.cookieTargets(usernames: List<String>): List<String> = build
         .forEach { username ->
             when (this@cookieTargets) {
                 AccountPlatform.STRIPCHAT ->
-                    add("https://stripchat.com/api/front/v2/models/username/$username/cam")
+                    add("https://stripchat.com/api/front/v2/models/$username/cam")
                 AccountPlatform.CHATURBATE -> {
                     add("https://chaturbate.com/api/chatvideocontext/$username/")
                     add("https://chaturbate.com/api/biocontext/$username/")
