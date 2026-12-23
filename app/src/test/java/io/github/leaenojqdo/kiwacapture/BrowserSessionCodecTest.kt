@@ -3,6 +3,8 @@ package io.github.leaenojqdo.kiwacapture
 import io.github.leaenojqdo.kiwacapture.engine.BrowserSessionCookieSnapshot
 import io.github.leaenojqdo.kiwacapture.engine.EngineInitConfig
 import io.github.leaenojqdo.kiwacapture.engine.EngineJsonCodec
+import io.github.leaenojqdo.kiwacapture.security.AccountPlatform
+import io.github.leaenojqdo.kiwacapture.security.cookieTargets
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,6 +37,29 @@ class BrowserSessionCodecTest {
                 .getString("set_cookie_info")
         )
         assertFalse(root.has("stripchat_cookies"))
+    }
+
+
+    @Test
+    fun cookieTargetsUseRealChannelApiPathsInsteadOfUsernamePlaceholders() {
+        val stripchat = AccountPlatform.STRIPCHAT.cookieTargets(listOf("Model_One"))
+        assertEquals(
+            listOf(
+                "https://stripchat.com/",
+                "https://stripchat.com/api/front/v2/models/username/Model_One/cam"
+            ),
+            stripchat
+        )
+
+        val chaturbate = AccountPlatform.CHATURBATE.cookieTargets(listOf("Model_One"))
+        assertEquals(
+            listOf(
+                "https://chaturbate.com/",
+                "https://chaturbate.com/api/chatvideocontext/Model_One/",
+                "https://chaturbate.com/api/biocontext/Model_One/"
+            ),
+            chaturbate
+        )
     }
 
     @Test
