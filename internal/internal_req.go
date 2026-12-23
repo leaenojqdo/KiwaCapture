@@ -44,12 +44,39 @@ func safeCheckRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return fmt.Errorf("too many redirects (%d): %w", len(via), ErrRedirectRejected)
 	}
-	if len(via) > 0 {
-		prevHost := strings.ToLower(via[len(via)-1].URL.Hostname())
-		nextHost := strings.ToLower(req.URL.Hostname())
-		if prevHost != "" && nextHost != "" && !hostsShareSite(prevHost, nextHost) {
-			req.Header.Del("Cookie")
-			req.Header.Del("Authorization")
+	// A manually supplied Cookie header has no cookie-jar scope metadata.
+	// Never forward it blindly, even to another path or subdomain.
+	req.Header.Del("Cookie")
+	if len(via) > 0 && !sameHTTPOrigin(via[len(via)-1].URL, req.URL) {
+		req.Header.Del("Authorization")
+	}
+	return nil
+}
+
+func sameHTTPOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		strings.EqualFold(a.Host, b.Host)
+}
+
+// checkRedirect rebuilds first-party cookies for every redirect destination.
+// This preserves WebView cookie domain/path/expiry scope instead of forwarding
+// the previous request's flattened Cookie header.
+func (h *Req) checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("too many redirects (%d): %w", len(via), ErrRedirectRejected)
+	}
+	if len(via) > 0 && !sameHTTPOrigin(via[len(via)-1].URL, req.URL) {
+		req.Header.Del("Authorization")
+	}
+	req.Header.Del("Cookie")
+	if !h.isMedia {
+		if cookies := h.resolveCookies(req.URL, h.config()); cookies != "" {
+			if normalized := NormalizeCookieString(cookies); normalized != "" {
+				req.Header.Set("Cookie", normalized)
+			}
 		}
 	}
 	return nil
@@ -71,20 +98,21 @@ func hostsShareSite(a, b string) bool {
 
 // NewReq creates a new HTTP client for page/API requests.
 func NewReq(config ...*entity.Config) *Req {
-	return &Req{
-		Config: runtimeConfig(config),
-		client: newHTTPClient(),
-	}
+	req := &Req{Config: runtimeConfig(config), client: newHTTPClient()}
+	req.client.CheckRedirect = req.checkRedirect
+	return req
 }
 
 // NewServiceReq creates an HTTP client bound to a specific site profile
 // ("chaturbate" or "stripchat") for strict cookie and User-Agent isolation.
 func NewServiceReq(service string, config ...*entity.Config) *Req {
-	return &Req{
+	req := &Req{
 		Config:  runtimeConfig(config),
 		client:  newHTTPClient(),
 		service: entity.NormalizeSite(service),
 	}
+	req.client.CheckRedirect = req.checkRedirect
+	return req
 }
 
 // NewMediaReq creates a new HTTP client for CDN media requests (playlists, segments).
@@ -465,7 +493,9 @@ func (h *Req) resolveUserAgent(target *url.URL, cfg *entity.Config) string {
 }
 
 func (h *Req) resolveCookies(target *url.URL, cfg *entity.Config) string {
-	if h.isMedia || target == nil {
+	// Legacy cookie headers have no per-cookie Secure metadata, so never send
+	// them over cleartext HTTP. Browser snapshots are HTTPS-only as well.
+	if h.isMedia || target == nil || !strings.EqualFold(target.Scheme, "https") {
 		return ""
 	}
 	host := strings.ToLower(target.Hostname())
