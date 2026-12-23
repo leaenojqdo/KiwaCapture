@@ -106,6 +106,48 @@ class EngineCoordinatorTest {
     }
 
     @Test
+    fun `failed engine removal does not delete channel from library`() = runTest {
+        val backend = object : EngineBackend {
+            override fun start() {}
+            override fun addChannel(channelJson: String) {}
+            override fun updateChannel(channelJson: String) {}
+            override fun setChannelEnabled(channelId: String, enabled: Boolean) {}
+            override fun startRecording(channelId: String) {}
+            override fun stopRecording(channelId: String) {}
+            override fun removeChannel(channelId: String) {
+                throw IllegalStateException("engine refused removal")
+            }
+            override fun getSnapshotJson() = """{"version":1,"channels":[]}"""
+            override fun drainEventsJson() = "[]"
+            override fun getCompletedFilesJson() = """{"version":1,"files":[]}"""
+            override fun deleteCompletedFile(name: String, expectedSize: Long, expectedModifiedAt: Long) {}
+            override fun getRecoveryFilesJson() = """{"version":1,"files":[]}"""
+            override fun deleteRecoveryFile(name: String, expectedSize: Long, expectedModifiedAt: Long) {}
+            override fun close() {}
+        }
+        val coordinator = createCoordinator { backend }
+        assertTrue(coordinator.startEngine().isSuccess)
+        val channel = ChannelConfig(
+            id = "chaturbate__keepme",
+            site = SupportedSite.CHATURBATE,
+            username = "keepme",
+            enabled = true,
+            resolution = 720,
+            framerate = 30,
+            maxDurationMinutes = 20,
+            maxFilesizeMb = 0,
+            createdAtEpochSec = 1700000000L
+        )
+        assertTrue(coordinator.addChannel(channel).isSuccess)
+
+        val result = coordinator.removeChannel(channel.id)
+
+        assertTrue(result.isFailure)
+        assertTrue(ChannelRepository(db.channelDao()).getAll().any { it.id == channel.id })
+        coordinator.stopEngine()
+    }
+
+    @Test
     fun `engine lifecycle handles add, update, disable, discard recovery, redaction, and close`() = runTest {
         val recordedCalls = mutableListOf<String>()
         var deletedRecoveryArgs: Triple<String, Long, Long>? = null
