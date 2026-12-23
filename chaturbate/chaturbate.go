@@ -133,12 +133,12 @@ func FetchStream(ctx context.Context, client *internal.Req, username string) (*S
 					fmt.Printf("[DEBUG] browser API parse failed for %s stream fetch: %v\n", username, perr)
 				}
 			} else if cfg.Debug {
-				fmt.Printf("[DEBUG] browser API fallback failed for %s stream fetch: %v\n", username, berr)
+				fmt.Printf("[DEBUG] browser API fallback failed for %s (error type %T)\n", username, berr)
 			}
 			if stream, berr := fetchStreamFromBrowserPage(ctx, username, cfg); berr == nil || errors.Is(berr, internal.ErrChannelOffline) || errors.Is(berr, internal.ErrPrivateStream) || errors.Is(berr, internal.ErrHiddenStream) || errors.Is(berr, internal.ErrRoomPasswordRequired) {
 				return stream, berr
 			} else if cfg.Debug {
-				fmt.Printf("[DEBUG] browser fallback failed for %s stream fetch: %v\n", username, berr)
+				fmt.Printf("[DEBUG] browser fallback failed for %s (error type %T)\n", username, berr)
 			}
 			return nil, fmt.Errorf("failed to get stream info: %w (browser fallback failed)", err)
 		}
@@ -168,12 +168,12 @@ func FetchLastBroadcast(ctx context.Context, req *internal.Req, username string)
 					fmt.Printf("[DEBUG] browser API parse failed for %s biocontext fetch: %v\n", username, perr)
 				}
 			} else if cfg.Debug {
-				fmt.Printf("[DEBUG] browser API fallback failed for %s biocontext fetch: %v\n", username, berr)
+				fmt.Printf("[DEBUG] browser API fallback failed for %s (error type %T)\n", username, berr)
 			}
 			if ts, berr := fetchLastBroadcastFromBrowserPage(ctx, username, cfg); berr == nil {
 				return ts, nil
 			} else if cfg.Debug {
-				fmt.Printf("[DEBUG] browser fallback failed for %s biocontext fetch: %v\n", username, berr)
+				fmt.Printf("[DEBUG] browser fallback failed for %s (error type %T)\n", username, berr)
 			}
 			return 0, fmt.Errorf("fetch biocontext: %w (browser fallback failed)", err)
 		}
@@ -777,7 +777,7 @@ func decodeMouflonScoped(scope, resp, pdkey string, config ...*entity.Config) (s
 				if err != nil {
 					decryptErr = err
 					if cfg.Debug {
-						fmt.Printf("[DEBUG] mouflon decrypt failed for URI: %v\n", err)
+						fmt.Printf("[DEBUG] mouflon decrypt failed (error type %T)\n", err)
 					}
 				} else {
 					uri = decrypted
