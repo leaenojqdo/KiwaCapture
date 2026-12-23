@@ -29,7 +29,7 @@ enum class AccountPlatform(
 fun AccountPlatform.cookieTargets(usernames: List<String>): List<String> = buildList {
     add(homeUrl)
     usernames.asSequence()
-        .map(String::trim)
+        .map { it.trim() }
         .filter { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) }
         .distinct()
         .forEach { username ->
