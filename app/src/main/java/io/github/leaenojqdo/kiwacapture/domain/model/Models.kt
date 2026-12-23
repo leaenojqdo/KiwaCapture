@@ -126,9 +126,12 @@ object ChannelIdentity {
             val safePort = uri.port == -1 || uri.port == 443
             if (secure && safePort && uri.userInfo == null && allowedHost &&
                 uri.rawQuery.isNullOrEmpty() && uri.rawFragment == null &&
-                path.isNotEmpty() && '/' !in path
+                path.matches(Regex("[a-zA-Z0-9_-]+"))
             ) {
-                return sanitizeUsername(path)
+                // URL input is a single literal username segment, not an
+                // arbitrary string to sanitize (which could turn encoded or
+                // malformed paths into a different valid account name).
+                return path
             }
             return ""
         }
