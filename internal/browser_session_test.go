@@ -66,7 +66,21 @@ func TestBrowserSessionCookieHeaderExpiresCookies(t *testing.T) {
 
 func TestBrowserSessionCookiesMergeWithoutDroppingLegacyEntries(t *testing.T) {
 	got := mergeCookieHeaders("legacy=keep; overlap=old", "browser=new; overlap=current")
-	if got != "legacy=keep; overlap=current; browser=new" {
+	if got != "legacy=keep; browser=new; overlap=current" {
 		t.Fatalf("legacy cookie fallback was not preserved: %q", got)
+	}
+}
+
+func TestBrowserSessionCookiesPreserveSameNameAcrossPaths(t *testing.T) {
+	cfg := &entity.Config{BrowserSessions: entity.NewBrowserSessionCookies()}
+	cfg.BrowserSessions.Replace("stripchat", []entity.BrowserCookieSnapshot{
+		{SourceURL: "https://stripchat.com/", SetCookieInfo: "sid=root; Path=/; Secure"},
+		{SourceURL: "https://stripchat.com/api/", SetCookieInfo: "sid=api; Path=/api; Secure"},
+	})
+	target, _ := url.Parse("https://stripchat.com/api/front/v2/models/demo/cam")
+	browser := browserSessionCookieHeader(target, cfg, "stripchat")
+	got := mergeCookieHeaders("legacy=keep; sid=legacy", browser)
+	if got != "legacy=keep; sid=api; sid=root" {
+		t.Fatalf("same-name cookies with distinct paths were collapsed: %q", got)
 	}
 }
