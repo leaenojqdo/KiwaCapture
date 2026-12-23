@@ -74,7 +74,10 @@ class AccountSessionRepository {
                         .take(128)
                         .filter { it.length <= 4096 && !it.contains('\r') && !it.contains('\n') }
                         .map { BrowserSessionCookieSnapshot(target, it) }
-                }.distinctBy { it.sourceUrl to it.setCookieInfo }.take(128)
+                }.distinctBy { snapshot ->
+                    val host = runCatching { android.net.Uri.parse(snapshot.sourceUrl).host?.lowercase() }.getOrNull()
+                    host to snapshot.setCookieInfo
+                }.take(128)
             }.getOrDefault(emptyList())
         }
         return BrowserCookieSnapshotResult(true, snapshots)
