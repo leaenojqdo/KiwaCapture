@@ -960,16 +960,14 @@ func dumpDebugResponse(url string, resp *http.Response, body []byte) {
 		fmt.Printf("[DEBUG]   Failed to write temp file: %v\n", err)
 		return
 	}
-	if err := resp.Header.Write(tmpFile); err != nil {
+	if err := redactDebugHeaders(resp.Header).Write(tmpFile); err != nil {
 		fmt.Printf("[DEBUG]   Failed to write headers: %v\n", err)
 		return
 	}
-	if _, err := tmpFile.WriteString("\n"); err != nil {
-		fmt.Printf("[DEBUG]   Failed to write separator: %v\n", err)
-		return
-	}
-	if _, err := tmpFile.Write(body); err != nil {
-		fmt.Printf("[DEBUG]   Failed to write body: %v\n", err)
+	// Response bodies may contain account details or tokens. Keep diagnostic
+	// metadata, but never persist authenticated HTML/JSON into a temp file.
+	if _, err := fmt.Fprintf(tmpFile, "\\nBody omitted (length=%d bytes; may contain session data).\\n", len(body)); err != nil {
+		fmt.Printf("[DEBUG]   Failed to write body metadata: %v\\n", err)
 		return
 	}
 
@@ -1014,16 +1012,33 @@ func dumpDebugRequest(req *http.Request) {
 	sort.Strings(headerNames)
 
 	for _, name := range headerNames {
-		if strings.EqualFold(name, "Cookie") {
+		if isSensitiveDebugHeader(name) {
 			continue
 		}
 		fmt.Printf("[DEBUG]   %s: %s\n", name, strings.Join(req.Header.Values(name), ", "))
 	}
-
-	cookieInfo := cookieDebugInfo(req.Header.Get("Cookie"))
-	if len(cookieInfo) == 0 {
+	if req.Header.Get("Cookie") != "" {
+		fmt.Println("[DEBUG]   Cookies: present (values redacted)")
+	} else {
 		fmt.Println("[DEBUG]   Cookies: none")
-		return
 	}
-	fmt.Printf("[DEBUG]   Cookies: %s\n", strings.Join(cookieInfo, ", "))
+}
+
+func isSensitiveDebugHeader(name string) bool {
+	switch strings.ToLower(name) {
+	case "cookie", "set-cookie", "set-cookie2", "authorization", "proxy-authorization":
+		return true
+	default:
+		return false
+	}
+}
+
+func redactDebugHeaders(headers http.Header) http.Header {
+	redacted := headers.Clone()
+	for name := range redacted {
+		if isSensitiveDebugHeader(name) {
+			redacted.Del(name)
+		}
+	}
+	return redacted
 }
