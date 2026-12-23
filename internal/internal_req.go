@@ -1017,6 +1017,12 @@ func dumpDebugRequest(req *http.Request) {
 
 // sanitizeDebugURL removes query parameters and userinfo from diagnostics;
 // live-media URLs can carry pkeys, signatures, or short-lived authorization data.
+// SanitizeDebugURL removes query parameters, fragments, and userinfo before a URL
+// is included in platform-level diagnostics.
+func SanitizeDebugURL(raw string) string {
+	return sanitizeDebugURL(raw)
+}
+
 func sanitizeDebugURL(raw string) string {
 	parsed, err := url.Parse(raw)
 	if err != nil {
