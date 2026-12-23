@@ -78,6 +78,34 @@ class EngineCoordinatorTest {
     }
 
     @Test
+    fun `backend is closed when startup fails after creation`() = runTest {
+        var closed = false
+        val backend = object : EngineBackend {
+            override fun start() { throw IllegalStateException("startup failed") }
+            override fun addChannel(channelJson: String) {}
+            override fun updateChannel(channelJson: String) {}
+            override fun setChannelEnabled(channelId: String, enabled: Boolean) {}
+            override fun startRecording(channelId: String) {}
+            override fun stopRecording(channelId: String) {}
+            override fun removeChannel(channelId: String) {}
+            override fun getSnapshotJson() = """{"version":1,"channels":[]}"""
+            override fun drainEventsJson() = "[]"
+            override fun getCompletedFilesJson() = """{"version":1,"files":[]}"""
+            override fun deleteCompletedFile(name: String, expectedSize: Long, expectedModifiedAt: Long) {}
+            override fun getRecoveryFilesJson() = """{"version":1,"files":[]}"""
+            override fun deleteRecoveryFile(name: String, expectedSize: Long, expectedModifiedAt: Long) {}
+            override fun close() { closed = true }
+        }
+        val coordinator = createCoordinator { backend }
+
+        val result = coordinator.startEngine()
+
+        assertTrue(result.isFailure)
+        assertTrue("failed backend must be closed", closed)
+        assertEquals(EngineLifecycleState.ERROR, coordinator.state.value.lifecycle)
+    }
+
+    @Test
     fun `engine lifecycle handles add, update, disable, discard recovery, redaction, and close`() = runTest {
         val recordedCalls = mutableListOf<String>()
         var deletedRecoveryArgs: Triple<String, Long, Long>? = null
