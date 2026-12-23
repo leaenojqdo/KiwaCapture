@@ -386,16 +386,21 @@ class EngineCoordinator(
     suspend fun removeChannel(channelId: String): Result<Unit> = withContext(Dispatchers.IO) {
         _state.update { it.copy(finalizingChannelIds = it.finalizingChannelIds + channelId) }
         try {
-            engineMutex.withLock {
+            val engineResult = engineMutex.withLock {
                 val engine = activeEngine
                 if (engine != null) {
                     runCatching {
                         engine.removeChannel(channelId)
                         syncSnapshotLocked(engine)
-                    }.onFailure { err ->
-                        appendLog(channelId, LogSeverity.WARNING, "Aviso al retirar canal del motor: ${err.message}")
                     }
+                } else {
+                    Result.success(Unit)
                 }
+            }
+            if (engineResult.isFailure) {
+                val err = engineResult.exceptionOrNull()
+                appendLog(channelId, LogSeverity.ERROR, "No se pudo retirar el canal del motor; se conserva en la biblioteca: ${err?.message}")
+                return@withContext Result.failure(err ?: IllegalStateException("No se pudo retirar el canal del motor."))
             }
             channelRepository.delete(channelId)
             _state.update { snap ->
