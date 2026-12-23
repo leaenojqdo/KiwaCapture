@@ -12,29 +12,37 @@ import kotlin.coroutines.resume
 enum class AccountPlatform(
     val site: String,
     val label: String,
-    val homeUrl: String,
-    val goCookieTargets: List<String>
+    val homeUrl: String
 ) {
     STRIPCHAT(
         "stripchat",
         "Stripchat",
-        "https://stripchat.com/",
-        listOf(
-            "https://stripchat.com/",
-            "https://stripchat.com/api/front/v2/models/username/"
-        )
+        "https://stripchat.com/"
     ),
     CHATURBATE(
         "chaturbate",
         "Chaturbate",
-        "https://chaturbate.com/",
-        listOf(
-            "https://chaturbate.com/",
-            "https://chaturbate.com/api/chatvideocontext/",
-            "https://chaturbate.com/api/biocontext/"
-        )
+        "https://chaturbate.com/"
     )
 }
+
+fun AccountPlatform.cookieTargets(usernames: List<String>): List<String> = buildList {
+    add(homeUrl)
+    usernames.asSequence()
+        .map(String::trim)
+        .filter { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) }
+        .distinct()
+        .forEach { username ->
+            when (this@cookieTargets) {
+                AccountPlatform.STRIPCHAT ->
+                    add("https://stripchat.com/api/front/v2/models/username/$username/cam")
+                AccountPlatform.CHATURBATE -> {
+                    add("https://chaturbate.com/api/chatvideocontext/$username/")
+                    add("https://chaturbate.com/api/biocontext/$username/")
+                }
+            }
+        }
+}.distinct()
 
 data class BrowserCookieSnapshotResult(
     val supported: Boolean,
@@ -56,12 +64,12 @@ class AccountSessionRepository {
         CookieManager.getInstance().flush()
     }
 
-    fun snapshotForGo(): BrowserCookieSnapshotResult {
+    fun snapshotForGo(channelUsernames: Map<String, List<String>> = emptyMap()): BrowserCookieSnapshotResult {
         if (!cookieInfoSupported()) return BrowserCookieSnapshotResult(false, emptyMap())
         val manager = CookieManager.getInstance()
         val snapshots = AccountPlatform.entries.associate { platform ->
             platform.site to runCatching {
-                platform.goCookieTargets.flatMap { target ->
+                platform.cookieTargets(channelUsernames[platform.site].orEmpty()).flatMap { target ->
                     CookieManagerCompat.getCookieInfo(manager, target)
                         .take(128)
                         .filter { it.length <= 4096 && !it.contains('\r') && !it.contains('\n') }
