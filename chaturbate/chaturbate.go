@@ -1513,7 +1513,7 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 				retry.DelayType(retry.FixedDelay),
 			)
 			if err != nil {
-				fmt.Printf("[WARN] audio seg download failed: %v\n", err)
+				fmt.Printf("[WARN] audio seg download failed (error type %T)\n", err)
 				continue
 			}
 			if p.fetchHLSKeys {
