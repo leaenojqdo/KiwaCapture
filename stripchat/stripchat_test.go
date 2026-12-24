@@ -1,9 +1,11 @@
 package stripchat
 
 import (
+	"context"
 	"errors"
 	"testing"
 
+	"github.com/HeapOfChaos/goondvr/entity"
 	"github.com/HeapOfChaos/goondvr/internal"
 )
 
@@ -202,6 +204,63 @@ func TestSubmitBrowserRecoveryRemovesVolatileLLHLSReloadParams(t *testing.T) {
 				t.Fatalf("recovered playlist = %q, want %q", hint.PlaylistURL, want)
 			}
 		})
+	}
+}
+
+
+func TestRecoveryHintIsRejectedWhenPlaylistPrefetchFails(t *testing.T) {
+	const playlist = "https://media-hls.doppiocdn.media/live/master.m3u8?playlistType=lowLatency"
+	hint := BrowserRecoveryPayload{Username: "prefetch-failure", PlaylistURL: playlist}
+	called := false
+
+	info, err := buildStreamInfoFromRecoveryHintWithFetcher(
+		context.Background(),
+		hint,
+		&entity.Config{},
+		func(_ context.Context, gotURL string) (string, error) {
+			called = true
+			if gotURL != playlist {
+				t.Fatalf("prefetch URL = %q, want %q", gotURL, playlist)
+			}
+			return "", errors.New("HTTP 403")
+		},
+	)
+	if !called {
+		t.Fatal("recovery playlist was not validated")
+	}
+	if err == nil {
+		t.Fatal("expected failed playlist prefetch to reject the recovery hint")
+	}
+	if info != nil {
+		t.Fatalf("failed recovery returned stream info: %+v", info)
+	}
+}
+
+func TestRecoveryHintValidatesPlaylistEvenWithoutObservedResources(t *testing.T) {
+	const playlist = "https://media-hls.doppiocdn.media/live/master.m3u8?playlistType=lowLatency"
+	hint := BrowserRecoveryPayload{Username: "no-resources", PlaylistURL: playlist}
+	called := false
+
+	info, err := buildStreamInfoFromRecoveryHintWithFetcher(
+		context.Background(),
+		hint,
+		&entity.Config{},
+		func(_ context.Context, gotURL string) (string, error) {
+			called = true
+			if gotURL != playlist {
+				t.Fatalf("prefetch URL = %q, want %q", gotURL, playlist)
+			}
+			return "#EXTM3U\n#EXT-X-VERSION:3\n", nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("valid playlist prefetch returned error: %v", err)
+	}
+	if !called {
+		t.Fatal("playlist must be validated even when resource_urls is empty")
+	}
+	if info == nil || info.HLSURL != playlist {
+		t.Fatalf("unexpected recovered stream info: %+v", info)
 	}
 }
 
