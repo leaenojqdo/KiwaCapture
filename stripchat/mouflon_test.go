@@ -94,6 +94,12 @@ func TestResolveStripchatPlaylistReferenceRejectsUntrustedHosts(t *testing.T) {
 	if got := resolveStripchatPlaylistReference(base, "https://attacker.example/segment.mp4"); got != "" {
 		t.Fatalf("untrusted absolute URL resolved to %q", got)
 	}
+	if got := resolveStripchatPlaylistReference(base, "https://user@media-hls.doppiocdn.media/segment.mp4"); got != "" {
+		t.Fatalf("URL with userinfo resolved to %q", got)
+	}
+	if got := resolveStripchatPlaylistReference(base, "https://media-hls.doppiocdn.media:8443/segment.mp4"); got != "" {
+		t.Fatalf("nonstandard port resolved to %q", got)
+	}
 }
 
 func TestExtractMediaPKey(t *testing.T) {
