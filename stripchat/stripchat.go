@@ -723,12 +723,16 @@ func resolveStripchatPlaylistReference(playlistURL, reference string) string {
 		resolved = ref
 	} else {
 		base, baseErr := url.Parse(strings.TrimSpace(playlistURL))
-		if baseErr != nil || base == nil || !base.IsAbs() {
+		if baseErr != nil || base == nil || !base.IsAbs() ||
+			base.User != nil || (base.Port() != "" && base.Port() != "443") ||
+			!IsAllowedRecoveryURL(base.String()) {
 			return ""
 		}
 		resolved = base.ResolveReference(ref)
 	}
-	if resolved == nil || !IsAllowedRecoveryURL(resolved.String()) {
+	if resolved == nil || resolved.User != nil ||
+		(resolved.Port() != "" && resolved.Port() != "443") ||
+		!IsAllowedRecoveryURL(resolved.String()) {
 		return ""
 	}
 	return resolved.String()
