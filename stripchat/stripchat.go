@@ -453,7 +453,7 @@ func buildStreamInfoFromRecoveryHint(ctx context.Context, hint BrowserRecoveryPa
 				pkey = ParsePKeyFromMaster(playlistBody)
 			}
 			scope := ScopeFromPlaylistURL(hint.PlaylistURL, pkey)
-			if learnBrowserDecryptMaskScoped(scope, playlistBody, hint.ResourceURLs, cfg) {
+			if learnBrowserDecryptMaskScopedWithBase(scope, hint.PlaylistURL, playlistBody, hint.ResourceURLs, cfg) {
 				info.MouflonPDKey = "derived"
 			}
 		} else {
@@ -609,7 +609,7 @@ func fetchStreamFromBrowserResources(ctx context.Context, username string, req *
 			pkey = ParsePKeyFromMaster(playlistBody)
 		}
 		scope := ScopeFromPlaylistURL(playlistURL, pkey)
-		if learnBrowserDecryptMaskScoped(scope, playlistBody, resourceURLs, cfg) {
+		if learnBrowserDecryptMaskScopedWithBase(scope, playlistURL, playlistBody, resourceURLs, cfg) {
 			info.MouflonPDKey = "derived"
 		}
 	} else if cfg.Debug {
@@ -682,12 +682,23 @@ func learnBrowserDecryptMask(playlistBody string, resourceURLs []string, config 
 }
 
 func learnBrowserDecryptMaskScoped(scope, playlistBody string, resourceURLs []string, cfg *entity.Config) bool {
+	return learnBrowserDecryptMaskScopedWithBase(scope, "", playlistBody, resourceURLs, cfg)
+}
+
+// learnBrowserDecryptMaskScopedWithBase resolves relative MOUFLON URI entries
+// against the exact playlist URL before comparing them with absolute URLs
+// observed by WebView. HLS playlists commonly use relative segment references.
+func learnBrowserDecryptMaskScopedWithBase(scope, playlistURL, playlistBody string, resourceURLs []string, cfg *entity.Config) bool {
 	for _, line := range strings.Split(playlistBody, "\n") {
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "#EXT-X-MOUFLON:URI:") {
 			continue
 		}
-		encryptedURI := strings.TrimPrefix(line, "#EXT-X-MOUFLON:URI:")
+		encryptedRef := strings.TrimSpace(strings.TrimPrefix(line, "#EXT-X-MOUFLON:URI:"))
+		encryptedURI := resolveStripchatPlaylistReference(playlistURL, encryptedRef)
+		if encryptedURI == "" {
+			continue
+		}
 		resolvedURI := findMatchingBrowserSegmentURL(encryptedURI, resourceURLs)
 		if resolvedURI == "" {
 			continue
@@ -697,6 +708,30 @@ func learnBrowserDecryptMaskScoped(scope, playlistBody string, resourceURLs []st
 		}
 	}
 	return false
+}
+
+// resolveStripchatPlaylistReference accepts absolute or relative HTTPS media
+// references, but never lets a playlist reference escape the Stripchat/CDN
+// host allowlist used by browser recovery.
+func resolveStripchatPlaylistReference(playlistURL, reference string) string {
+	ref, err := url.Parse(strings.TrimSpace(reference))
+	if err != nil || reference == "" {
+		return ""
+	}
+	var resolved *url.URL
+	if ref.IsAbs() {
+		resolved = ref
+	} else {
+		base, baseErr := url.Parse(strings.TrimSpace(playlistURL))
+		if baseErr != nil || base == nil || !base.IsAbs() {
+			return ""
+		}
+		resolved = base.ResolveReference(ref)
+	}
+	if resolved == nil || !IsAllowedRecoveryURL(resolved.String()) {
+		return ""
+	}
+	return resolved.String()
 }
 
 func findMatchingBrowserSegmentURL(encryptedURI string, resourceURLs []string) string {
