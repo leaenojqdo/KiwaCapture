@@ -425,6 +425,20 @@ func (s *Stripchat) FetchStream(ctx context.Context, req *internal.Req, username
 }
 
 func buildStreamInfoFromRecoveryHint(ctx context.Context, hint BrowserRecoveryPayload, cfg *entity.Config) (*site.StreamInfo, error) {
+	return buildStreamInfoFromRecoveryHintWithFetcher(ctx, hint, cfg, func(ctx context.Context, playlistURL string) (string, error) {
+		client := internal.NewStripchatMediaReq(hint.RequestContext, cfg)
+		return client.Get(ctx, playlistURL)
+	})
+}
+
+// buildStreamInfoFromRecoveryHintWithFetcher keeps playlist validation testable
+// without requiring live Stripchat/CDN requests.
+func buildStreamInfoFromRecoveryHintWithFetcher(
+	ctx context.Context,
+	hint BrowserRecoveryPayload,
+	cfg *entity.Config,
+	fetchPlaylist func(context.Context, string) (string, error),
+) (*site.StreamInfo, error) {
 	baseDomain := cfg.EffectiveStripchatDomain()
 	info := &site.StreamInfo{
 		HLSURL:       hint.PlaylistURL,
@@ -444,23 +458,28 @@ func buildStreamInfoFromRecoveryHint(ctx context.Context, hint BrowserRecoveryPa
 		return info, nil
 	}
 
-	// Attempt to learn a scoped MOUFLON mask when both playlist and segment URLs are available.
+	// A browser hint is not a usable stream until its playlist can actually be
+	// fetched. Validate it even when the WebView supplied no additional resources;
+	// otherwise an unverified URL is reported as online and retried for 15 minutes.
+	playlistBody, err := fetchPlaylist(ctx, hint.PlaylistURL)
+	if err != nil {
+		info.RecoveryWarnings = append(info.RecoveryWarnings, "browser recovery playlist prefetch failed")
+		if cfg.Debug {
+			fmt.Printf("[DEBUG] stripchat recovery playlist prefetch failed for %s (%T)\n", hint.Username, err)
+		}
+		return nil, fmt.Errorf("stripchat: browser recovery playlist could not be validated: %w", err)
+	}
+
+	// Keep existing MOUFLON handling unchanged; only attempt its existing
+	// metadata analysis when the WebView supplied observed media resources.
 	if len(hint.ResourceURLs) > 0 {
-		playlistBody, err := info.MediaClient.Get(ctx, hint.PlaylistURL)
-		if err == nil {
-			pkey := ParsePKeyFromURL(hint.PlaylistURL)
-			if pkey == "" {
-				pkey = ParsePKeyFromMaster(playlistBody)
-			}
-			scope := ScopeFromPlaylistURL(hint.PlaylistURL, pkey)
-			if learnBrowserDecryptMaskScopedWithBase(scope, hint.PlaylistURL, playlistBody, hint.ResourceURLs, cfg) {
-				info.MouflonPDKey = "derived"
-			}
-		} else {
-			info.RecoveryWarnings = append(info.RecoveryWarnings, "browser recovery playlist prefetch failed")
-			if cfg.Debug {
-				fmt.Printf("[DEBUG] stripchat recovery playlist prefetch failed for %s (%T)\n", hint.Username, err)
-			}
+		pkey := ParsePKeyFromURL(hint.PlaylistURL)
+		if pkey == "" {
+			pkey = ParsePKeyFromMaster(playlistBody)
+		}
+		scope := ScopeFromPlaylistURL(hint.PlaylistURL, pkey)
+		if learnBrowserDecryptMaskScopedWithBase(scope, hint.PlaylistURL, playlistBody, hint.ResourceURLs, cfg) {
+			info.MouflonPDKey = "derived"
 		}
 	}
 	return info, nil
