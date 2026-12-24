@@ -71,7 +71,7 @@ func TestBrowserRecoveryLearnsScopedMaskFromRelativeSegmentURI(t *testing.T) {
 	segmentName := "115716302_480p_h264_628_" + encryptedToken + "_1797835699_part0.mp4"
 	resolvedName := "115716302_480p_h264_628_" + plain + "_1797835699_part0.mp4"
 	resolvedURI := "https://media-hls.doppiocdn.media/b-hls-17/115716302/" + resolvedName
-	playlistBody := "#EXTM3U\\n#EXT-X-MOUFLON:URI:" + segmentName + "\\n"
+	playlistBody := "#EXTM3U\n#EXT-X-MOUFLON:URI:" + segmentName + "\n"
 
 	if !learnBrowserDecryptMaskScopedWithBase(scope, playlistURL, playlistBody, []string{resolvedURI}, &entity.Config{}) {
 		t.Fatal("expected relative playlist URI to match the absolute WebView segment URL")
