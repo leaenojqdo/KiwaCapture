@@ -169,27 +169,35 @@ jobs:
         run: |
           set -euo pipefail
           LOG_FILE="$RUNNER_TEMP/kiwacapture-android-tests.log"
-          for attempt in 1 2 3; do
-            echo "Android test attempt $attempt/3"
-            if ./gradlew :app:testDebugUnitTest --no-daemon --refresh-dependencies 2>&1 | tee "$LOG_FILE"; then
+          for attempt in 1 2 3 4 5; do
+            echo "Android test attempt $attempt/5"
+            GRADLE_ARGS=(:app:testDebugUnitTest --no-daemon)
+            # Refresh metadata only on the first attempt. Repeating it during
+            # Maven Central throttling can create more requests and worsen 429s.
+            if [[ "$attempt" -eq 1 ]]; then
+              GRADLE_ARGS+=(--refresh-dependencies)
+            fi
+
+            if ./gradlew "${GRADLE_ARGS[@]}" 2>&1 | tee "$LOG_FILE"; then
               exit 0
             else
               status="${PIPESTATUS[0]}"
             fi
 
-            # Retry only the known transient Maven resolution failure.
-            # Any compilation, test, or unrelated dependency error fails immediately.
-            if ! grep -Fq "Could not find org.jetbrains.kotlinx:coroutines-android:1.10.2." "$LOG_FILE"; then
+            # Retry only transient repository/network failures. Compilation,
+            # assertion, and other deterministic test failures stop immediately.
+            if ! grep -Eiq 'HTTP (429|5[0-9][0-9)|status code (429|5[0-9][0-9])|Too Many Requests|Could not (HEAD|GET|GET resource)|Read timed out|Connection reset|Temporary failure in name resolution' "$LOG_FILE"; then
               exit "$status"
             fi
 
-            if [[ "$attempt" -lt 3 ]]; then
-              echo "Maven Central did not resolve the published KotlinX artifact; retrying with refreshed metadata."
-              sleep $((attempt * 10))
+            if [[ "$attempt" -lt 5 ]]; then
+              delay=$((attempt * 20))
+              echo "Transient Maven/network failure detected; retrying in ${delay}s using the existing Gradle cache."
+              sleep "$delay"
             fi
           done
 
-          echo "ERROR: KotlinX artifact resolution failed after 3 attempts."
+          echo "ERROR: Android unit tests could not complete after 5 attempts due to repeated transient repository/network failures."
           exit 1
 
       - name: Configure Android release signing
